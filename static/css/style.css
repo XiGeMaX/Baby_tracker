@@ -4768,9 +4768,9 @@ input[type="number"].input-field::-webkit-outer-spin-button {
 
 .growth-date-picker {
     padding: 0;
-    border: 1px solid var(--c-accent-border);
-    background: var(--c-accent-soft);
-    color: var(--c-accent);
+    border: 0;
+    background: transparent;
+    color: inherit;
 }
 
 .growth-date-picker .ui-control {
@@ -4780,16 +4780,21 @@ input[type="number"].input-field::-webkit-outer-spin-button {
 .growth-date-picker .ui-date-trigger {
     height: 100%;
     min-height: 0;
-    padding: 0 var(--space-2);
-    border: 0;
-    background: transparent;
-    color: inherit;
+    justify-content: center;
+    padding-inline: var(--space-3);
     font-size: var(--text-meta);
+    text-align: center;
 }
 
 .growth-date-picker .ui-control-value {
+    width: 100%;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+
+.growth-date-picker .ui-control-icon {
+    display: none;
 }
 
 select.input-field,
@@ -4979,9 +4984,9 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     grid-template-columns: repeat(var(--baby-count), minmax(0, 1fr));
     align-items: center;
     gap: 2px;
-    width: min(calc(var(--baby-count) * 58px + 6px), min(380px, 58vw));
-    min-width: min(calc(var(--baby-count) * 34px + 6px), 58vw);
-    max-width: min(380px, 58vw);
+    width: min(calc(var(--baby-count) * 50px + 4px), min(360px, 52vw));
+    min-width: min(calc(var(--baby-count) * 32px + 4px), 52vw);
+    max-width: min(360px, 52vw);
     height: var(--control-height-sm);
     min-height: var(--control-height-sm);
     padding: 3px;
@@ -5737,9 +5742,5 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
 
     .growth-date-picker .ui-date-trigger {
         padding-inline: 6px;
-    }
-
-    .growth-date-picker .ui-control-icon {
-        display: none;
     }
 }
