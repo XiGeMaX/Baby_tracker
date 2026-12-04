@@ -209,7 +209,6 @@ const BabySwitcher = {
                     baby: data.baby || this.activeBaby(),
                 },
             }));
-            showToast(`已切换到 ${this.babyName(this.activeBabyId)}`);
         } catch (error) {
             this.renderAll();
             showToast(error.message || '切换婴儿失败', 'error');
