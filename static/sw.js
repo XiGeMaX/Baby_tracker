@@ -1,12 +1,17 @@
-const CACHE_NAME = 'baby-tracker-v12';
+const CACHE_NAME = 'baby-tracker-v14';
 const APP_BASE = new URL(self.registration.scope).pathname.replace(/\/+$/, '');
 const appUrl = path => `${APP_BASE}${path}`;
 const STATIC_ASSETS = [
     appUrl('/'),
     appUrl('/static/css/style.css'),
     appUrl('/static/js/motion.js'),
+    appUrl('/static/js/theme-controls.js'),
     appUrl('/static/js/app.js'),
+    appUrl('/static/js/spa.js'),
     appUrl('/static/js/dashboard.js'),
+    appUrl('/static/js/trends.js'),
+    appUrl('/static/js/vaccine.js'),
+    appUrl('/static/js/admin.js'),
     appUrl('/static/vendor/tailwindcss.min.js'),
     appUrl('/static/vendor/lucide.min.js'),
     appUrl('/static/vendor/chart.js-4.4.7.min.js'),

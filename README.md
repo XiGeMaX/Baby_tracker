@@ -14,7 +14,7 @@
 
 ## 项目简介
 
-Baby Tracker 面向家庭自托管场景，覆盖喂养、排泄、体重、疫苗、健康随访和倒数日等记录。服务端使用 Go 原生二进制，数据存储使用 SQLite，前端为服务端模板和原生 JavaScript，所有前端依赖均随仓库提供，不依赖公网 CDN。
+Baby Tracker 面向家庭自托管场景，覆盖喂养、排泄、体重、疫苗、健康随访和倒数日等记录，并支持同一家庭独立管理多个婴儿。服务端使用 Go 原生二进制，数据存储使用 SQLite，前端为服务端模板和原生 JavaScript，所有前端依赖均随仓库提供，不依赖公网 CDN。
 
 首次启动会创建默认管理员：
 
@@ -26,8 +26,11 @@ Baby Tracker 面向家庭自托管场景，覆盖喂养、排泄、体重、疫�
 ## 功能
 
 - 总览：今日奶量目标、喂养次数、尿便次数、上次喂养和快捷记录。
+- 多婴儿：所有页面可切换当前婴儿，日常记录、成长、疫苗、随访和倒数日按婴儿隔离。
+- 同时记录：管理员可选择喂养、排泄、补充、症状和疫苗，新增时同步到指定目标婴儿。
 - 趋势：体重、每日喂养量、辅食、排尿排便和时段分布。
 - 成长：2026 版疫苗规划、健康随访、自定义日程和倒数日。
+- 日历偏好：管理页可全局开启农历，月历和日期选择器显示双行日期。
 - 家庭共享：用户注册、管理员审批、角色管理和密码管理。
 - 数据管理：CSV 导出、JSON 备份恢复、操作日志和统计。
 - Home Assistant：传感器、快速记录开关和独立 API Key。
@@ -132,11 +135,11 @@ make build
 - 直接复制数据库前应先停止服务，并一并复制 WAL 文件
 - 备份文件包含用户密码哈希和业务数据，应妥善保管
 
-管理页恢复备份时会先校验数据表、列名和行数据。任何插入错误都会回滚整次恢复，不会返回部分恢复成功。
+备份版本 2 包含所有婴儿及其带 `baby_id` 的业务数据。恢复旧版备份时，没有婴儿归属的数据会迁移到最早创建的婴儿。管理页恢复时会先校验数据表、列名和行数据；任何插入错误都会回滚整次恢复，不会返回部分恢复成功。CSV 导出包含婴儿列并覆盖全部婴儿。
 
 ## API
 
-完整 REST、Home Assistant 和 MCP 传输端点契约见 [API 规范](docs/API.md)。除登录态探测 `GET /api/auth/me` 外，所有业务读取接口都要求鉴权。
+完整 REST、Home Assistant 和 MCP 传输端点契约见 [API 规范](docs/API.md)。除登录态探测 `GET /api/auth/me` 外，所有业务读取接口都要求鉴权。当前婴儿保存在签名会话中；HA 和 MCP 新增入口支持可选 `baby_id`，省略时使用最早创建的婴儿。
 
 ## Home Assistant
 
@@ -146,11 +149,12 @@ make build
 sensor:
   - platform: rest
     name: "宝宝今日奶量"
-    resource: "http://<IP>:8964/api/ha/status"
+    resource: "http://<IP>:8964/api/ha/status?baby_id=1"
     value_template: "{{ value_json.state }}"
     unit_of_measurement: "ml"
     json_attributes_path: "$.attributes"
     json_attributes:
+      - baby_id
       - total_feed_ml
       - target_ml
       - feed_count
@@ -159,7 +163,7 @@ sensor:
       Authorization: "Bearer <API_KEY>"
 ```
 
-HA 传感器读取和快速记录接口都需要鉴权，支持 `Authorization: Bearer <API_KEY>`、`X-API-Key: <API_KEY>`，并保留 `?api_key=` 兼容参数。完整接口契约见 [API 规范](docs/API.md)。
+HA 传感器读取和快速记录接口都需要鉴权，支持 `Authorization: Bearer <API_KEY>`、`X-API-Key: <API_KEY>`，并保留 `?api_key=` 兼容参数。多婴儿家庭可在任一 HA 资源中增加 `baby_id`，按钮新增也会遵循同时记录配置。完整接口契约见 [API 规范](docs/API.md)。
 
 ## MCP
 
@@ -182,6 +186,8 @@ Authorization: Bearer <MCP_API_KEY>
 - **完全**：读取全部历史数据，并执行全部业务数据和管理配置操作。
 
 切换到“完全”时会显示风险提示和完整数据备份提示，并要求管理员确认后才会保存。完整的工具清单、数据边界和安全说明见 [MCP 功能与权限说明](docs/MCP_PERMISSIONS.md)。
+
+`baby_tracker_list_babies` 可列出全部婴儿和默认婴儿 ID；其他宝宝相关工具支持可选 `baby_id`。MCP 新增记录同样支持同时记录，并通过 `synced_baby_ids`、`synced_record_ids` 返回目标副本。
 
 ## 测试
 

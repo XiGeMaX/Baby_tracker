@@ -35,8 +35,9 @@ let _adminEventsInit = false;
 
 function initAdmin() {
     Promise.all([
-        loadBaby(),
+        loadBabies(),
         loadSettings(),
+        loadSyncSettings(),
         loadStats(),
         loadUsers(),
         loadButtons(),
@@ -63,10 +64,20 @@ function initAdmin() {
             if (renameBtn) showRenameUserModal(parseInt(renameBtn.dataset.renameUser), renameBtn.dataset.renameName);
             const backupBeforeFullBtn = e.target.closest('[data-backup-before-full]');
             if (backupBeforeFullBtn) backupExport();
+            const babyEditBtn = e.target.closest('[data-edit-baby]');
+            if (babyEditBtn) showBabyModal(Number(babyEditBtn.dataset.editBaby));
+            const babyDeleteBtn = e.target.closest('[data-delete-baby]');
+            if (babyDeleteBtn) deleteBaby(Number(babyDeleteBtn.dataset.deleteBaby));
+            const babyActivateBtn = e.target.closest('[data-activate-baby]');
+            if (babyActivateBtn) window.BabySwitcher?.activate(Number(babyActivateBtn.dataset.activateBaby));
         });
         document.addEventListener('change', e => {
             const permissionInput = e.target.closest('[data-mcp-permission]');
             if (permissionInput) requestMcpPermissionChange(permissionInput.value);
+        });
+        document.addEventListener('baby-tracker:baby-changed', () => {
+            loadBabies();
+            loadSyncSettings();
         });
     }
 }
@@ -499,31 +510,317 @@ async function addButton() {
     }
 }
 
-// ── Baby ─────────────────────────────────────────────────
-async function loadBaby() {
-    try {
-        const baby = await api('/api/baby');
-        document.getElementById('baby-name').value = baby.name || '';
-        document.getElementById('baby-gender').value = baby.gender || 'male';
-        document.getElementById('baby-birth').value = baby.birth_date || '';
-        document.getElementById('baby-weight').value = baby.weight || 3.0;
-        document.getElementById('baby-premature').checked = !!baby.is_premature;
-    } catch (e) { /* ignore */ }
+// ── Babies ───────────────────────────────────────────────
+let _adminBabies = [];
+let _adminActiveBabyId = 0;
+let _adminBabiesLoadPromise = null;
+let _syncSettings = { enabled: false, record_types: [], target_baby_ids: [] };
+let _persistedSyncSettings = { enabled: false, record_types: [], target_baby_ids: [] };
+let _syncSettingsBusy = false;
+
+function loadBabies() {
+    if (_adminBabiesLoadPromise) return _adminBabiesLoadPromise;
+    _adminBabiesLoadPromise = (async () => {
+        try {
+            const data = await api('/api/babies');
+            _adminBabies = Array.isArray(data.babies) ? data.babies : [];
+            _adminActiveBabyId = Number(data.active_baby_id) || Number(_adminBabies[0]?.id) || 0;
+            if (window.BabySwitcher) {
+                BabySwitcher.babies = _adminBabies;
+                BabySwitcher.activeBabyId = _adminActiveBabyId;
+                BabySwitcher.renderAll();
+            }
+            renderBabyList();
+            renderSyncTargets();
+        } catch (error) {
+            const container = document.getElementById('baby-list');
+            if (container) {
+                container.innerHTML = `<p class="baby-empty text-red-400">${esc(error.message || '加载失败')}</p>`;
+                container.setAttribute('aria-busy', 'false');
+            }
+        }
+    })().finally(() => {
+        _adminBabiesLoadPromise = null;
+    });
+    return _adminBabiesLoadPromise;
+}
+
+function renderBabyList() {
+    const container = document.getElementById('baby-list');
+    const summary = document.getElementById('baby-list-summary');
+    if (!container) return;
+    container.setAttribute('aria-busy', 'false');
+    if (summary) {
+        summary.textContent = _adminBabies.length <= 1
+            ? '单人模式，至少保留一个婴儿'
+            : `多婴儿模式，共 ${_adminBabies.length} 个`;
+    }
+    if (_adminBabies.length === 0) {
+        container.innerHTML = '<p class="baby-empty">暂无婴儿资料</p>';
+        return;
+    }
+    container.innerHTML = _adminBabies.map(baby => {
+        const id = Number(baby.id);
+        const active = id === _adminActiveBabyId;
+        const birthDate = String(baby.birth_date || '').slice(0, 10);
+        const weight = Number(baby.weight);
+        const meta = [
+            birthDate || '未设置出生日期',
+            Number.isFinite(weight) ? `${weight.toFixed(1)} kg` : '',
+            baby.is_premature ? '早产儿' : '足月儿',
+        ].filter(Boolean).join(' · ');
+        return `
+            <article class="baby-row ${active ? 'is-active' : ''}" role="listitem">
+                <span class="baby-row-avatar" aria-hidden="true">${esc(String(baby.name || '宝').slice(0, 1))}</span>
+                <div class="baby-row-copy">
+                    <div class="baby-row-title-line">
+                        <span class="baby-row-name">${esc(baby.name || '宝宝')}</span>
+                        ${active ? '<span class="baby-active-badge">当前</span>' : ''}
+                    </div>
+                    <p class="baby-row-meta">${esc(meta)}</p>
+                </div>
+                <div class="baby-row-actions">
+                    ${active ? '' : `<button type="button" class="btn-secondary text-xs" data-activate-baby="${id}">切换</button>`}
+                    <button type="button" class="baby-icon-button" data-edit-baby="${id}" title="编辑 ${esc(baby.name || '宝宝')}" aria-label="编辑 ${esc(baby.name || '宝宝')}">
+                        <i data-lucide="pencil" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" class="baby-icon-button is-danger" data-delete-baby="${id}" title="删除 ${esc(baby.name || '宝宝')}" aria-label="删除 ${esc(baby.name || '宝宝')}" ${_adminBabies.length <= 1 ? 'disabled' : ''}>
+                        <i data-lucide="trash-2" aria-hidden="true"></i>
+                    </button>
+                </div>
+            </article>
+        `;
+    }).join('');
+    window.lucide?.createIcons();
+}
+
+function showBabyModal(babyId = 0) {
+    const baby = _adminBabies.find(item => Number(item.id) === Number(babyId));
+    const modal = document.getElementById('baby-modal');
+    const idInput = document.getElementById('baby-modal-id');
+    if (!modal || !idInput) return;
+    idInput.value = baby ? String(baby.id) : '';
+    document.getElementById('baby-modal-title').textContent = baby ? '编辑婴儿资料' : '添加婴儿';
+    document.getElementById('baby-modal-name').value = baby?.name || '';
+    document.getElementById('baby-modal-gender').value = baby?.gender || 'male';
+    document.getElementById('baby-modal-birth').value = String(baby?.birth_date || getLocalDate()).slice(0, 10);
+    document.getElementById('baby-modal-weight').value = baby?.weight || 3.0;
+    document.getElementById('baby-modal-premature').checked = Boolean(baby?.is_premature);
+    openAppModal(modal, {
+        focusSelector: '#baby-modal-name',
+        onDismiss: closeBabyModal,
+    });
+}
+
+function closeBabyModal() {
+    closeAppModal(document.getElementById('baby-modal'));
 }
 
 async function saveBaby() {
+    const id = Number(document.getElementById('baby-modal-id').value) || 0;
+    const name = document.getElementById('baby-modal-name').value.trim();
+    const birthDate = document.getElementById('baby-modal-birth').value;
+    const weight = Number(document.getElementById('baby-modal-weight').value);
+    if (!name) {
+        showToast('请输入婴儿姓名');
+        return;
+    }
+    if (!birthDate) {
+        showToast('请选择出生日期');
+        return;
+    }
+    if (!Number.isFinite(weight) || weight < 0.5 || weight > 10) {
+        showToast('体重应在 0.5-10 kg 之间');
+        return;
+    }
     const data = {
-        name: document.getElementById('baby-name').value || '宝宝',
-        gender: document.getElementById('baby-gender').value,
-        birth_date: document.getElementById('baby-birth').value || new Date().toISOString().slice(0, 10),
-        weight: parseFloat(document.getElementById('baby-weight').value) || 3.0,
-        is_premature: document.getElementById('baby-premature').checked ? 1 : 0
+        name,
+        gender: document.getElementById('baby-modal-gender').value,
+        birth_date: birthDate,
+        weight,
+        is_premature: document.getElementById('baby-modal-premature').checked ? 1 : 0,
     };
     try {
-        await api('/api/baby', { method: 'PUT', body: JSON.stringify(data) });
-        showToast('婴儿信息已保存');
+        await api(id ? `/api/babies/${id}` : '/api/babies', {
+            method: id ? 'PUT' : 'POST',
+            body: JSON.stringify(data),
+        });
+        showToast(id ? '婴儿资料已更新' : '婴儿已添加');
+        closeBabyModal();
+        await loadBabies();
+        await loadSyncSettings();
+        focusBabyAction(id ? `[data-edit-baby="${id}"]` : '[data-add-baby]');
     } catch (e) {
-        showToast('保存失败: ' + e.message);
+        showToast(e.message || '保存失败');
+    }
+}
+
+async function deleteBaby(id) {
+    const baby = _adminBabies.find(item => Number(item.id) === Number(id));
+    if (!baby || _adminBabies.length <= 1) return;
+    const wasActive = Number(id) === _adminActiveBabyId;
+    if (!await showConfirm(`删除 ${baby.name || '宝宝'}？该婴儿的记录、成长、疫苗、随访和倒数日都会永久删除。`, {
+        confirmText: '删除婴儿',
+        danger: true,
+    })) return;
+    try {
+        const result = await api(`/api/babies/${id}`, { method: 'DELETE' });
+        if (window.BabySwitcher) {
+            BabySwitcher.activeBabyId = Number(result.active_baby_id) || BabySwitcher.activeBabyId;
+            document.documentElement.dataset.activeBabyId = String(BabySwitcher.activeBabyId);
+        }
+        showToast('婴儿及其关联数据已删除');
+        await loadBabies();
+        await loadSyncSettings();
+        focusBabyAction('[data-add-baby]');
+        if (wasActive) {
+            document.dispatchEvent(new CustomEvent('baby-tracker:baby-changed', {
+                detail: { baby_id: Number(result.active_baby_id) },
+            }));
+        }
+    } catch (e) {
+        showToast(e.message || '删除失败');
+    }
+}
+
+function focusBabyAction(selector) {
+    requestAnimationFrame(() => {
+        const target = document.querySelector(selector)
+            || document.querySelector('[data-add-baby]')
+            || document.querySelector('[data-baby-switcher] select');
+        target?.focus({ preventScroll: true });
+    });
+}
+
+function renderSyncTargets() {
+    const select = document.getElementById('sync-target-babies');
+    if (!select) return;
+    const selected = new Set(_syncSettings.target_baby_ids.map(Number));
+    const targets = _adminBabies.filter(baby => Number(baby.id) !== _adminActiveBabyId);
+    select.replaceChildren(...targets.map(baby => {
+        const option = document.createElement('option');
+        option.value = String(baby.id);
+        option.textContent = String(baby.name || `婴儿 #${baby.id}`);
+        option.selected = selected.has(Number(baby.id));
+        return option;
+    }));
+    if (targets.length === 0) {
+        const option = document.createElement('option');
+        option.value = '';
+        option.textContent = '请先添加另一个婴儿';
+        option.disabled = true;
+        select.append(option);
+    }
+    window.ThemeControls?.refresh(select);
+}
+
+async function loadSyncSettings() {
+    try {
+        if (_adminBabies.length === 0) await loadBabies();
+        applySyncSettings(await api('/api/sync-settings'));
+    } catch (error) {
+        const status = document.getElementById('sync-settings-status');
+        if (status) status.textContent = error.message || '加载同时记录设置失败';
+    }
+}
+
+function applySyncSettings(settings) {
+    _syncSettings = {
+        enabled: Boolean(settings?.enabled),
+        record_types: Array.isArray(settings?.record_types) ? settings.record_types.map(String) : [],
+        target_baby_ids: Array.isArray(settings?.target_baby_ids)
+            ? [...new Set(settings.target_baby_ids
+                .map(Number)
+                .filter(id => Number.isInteger(id) && id > 0 && id !== _adminActiveBabyId))]
+            : [],
+    };
+    _persistedSyncSettings = {
+        enabled: _syncSettings.enabled,
+        record_types: [..._syncSettings.record_types],
+        target_baby_ids: [..._syncSettings.target_baby_ids],
+    };
+    document.querySelectorAll('#sync-record-types option').forEach(option => {
+        option.selected = _syncSettings.record_types.includes(option.value);
+    });
+    renderSyncTargets();
+    updateSyncSettingsUI();
+    window.ThemeControls?.refresh(document.getElementById('sync-record-types'));
+    window.ThemeControls?.refresh(document.getElementById('sync-target-babies'));
+}
+
+function updateSyncSettingsUI() {
+    const multiBaby = _adminBabies.length > 1;
+    const toggle = document.getElementById('sync-settings-toggle');
+    const options = document.getElementById('sync-settings-options');
+    const status = document.getElementById('sync-settings-status');
+    const enabled = multiBaby && Boolean(_syncSettings.enabled);
+    if (toggle) {
+        toggle.setAttribute('aria-checked', String(enabled));
+        toggle.disabled = !multiBaby || _syncSettingsBusy;
+        toggle.setAttribute('aria-disabled', String(!multiBaby || _syncSettingsBusy));
+    }
+    if (options) {
+        options.classList.toggle('is-disabled', !enabled);
+        options.setAttribute('aria-disabled', String(!enabled));
+        options.querySelectorAll('select, button').forEach(control => {
+            control.disabled = !enabled || _syncSettingsBusy;
+        });
+    }
+    if (status) {
+        if (!multiBaby) {
+            status.textContent = '添加第二个婴儿后可配置同时记录';
+        } else if (_syncSettings.enabled) {
+            const count = _syncSettings.target_baby_ids.length;
+            status.textContent = `已开启，将新增记录同步到 ${count} 个目标婴儿`;
+        } else {
+            status.textContent = '仅新增记录会同步，后续编辑和删除互不联动';
+        }
+    }
+}
+
+function toggleSyncSettings() {
+    if (_adminBabies.length <= 1 || _syncSettingsBusy) return;
+    _syncSettings.enabled = !_syncSettings.enabled;
+    updateSyncSettingsUI();
+}
+
+async function saveSyncSettings() {
+    if (_syncSettingsBusy || _adminBabies.length <= 1) return;
+    const recordTypes = Array.from(document.getElementById('sync-record-types').selectedOptions)
+        .map(option => option.value)
+        .filter(Boolean);
+    const targetBabyIDs = Array.from(document.getElementById('sync-target-babies').selectedOptions)
+        .map(option => Number(option.value))
+        .filter(Boolean);
+    if (_syncSettings.enabled && (recordTypes.length === 0 || targetBabyIDs.length === 0)) {
+        showToast('开启同时记录时，请至少选择一个项目和一个目标婴儿', 'warning');
+        return;
+    }
+    _syncSettingsBusy = true;
+    updateSyncSettingsUI();
+    try {
+        const saved = await api('/api/sync-settings', {
+            method: 'PUT',
+            body: JSON.stringify({
+                enabled: Boolean(_syncSettings.enabled),
+                record_types: recordTypes,
+                target_baby_ids: targetBabyIDs,
+            }),
+        });
+        applySyncSettings(saved);
+        showToast('同时记录设置已保存');
+    } catch (error) {
+        applySyncSettings(_persistedSyncSettings);
+        showToast(error.message || '保存失败');
+    } finally {
+        _syncSettingsBusy = false;
+        document.querySelectorAll('#sync-record-types option').forEach(option => {
+            option.selected = _syncSettings.record_types.includes(option.value);
+        });
+        renderSyncTargets();
+        updateSyncSettingsUI();
+        window.ThemeControls?.refresh(document.getElementById('sync-record-types'));
+        window.ThemeControls?.refresh(document.getElementById('sync-target-babies'));
     }
 }
 
@@ -535,13 +832,37 @@ async function loadSettings() {
             document.getElementById('custom-target').value = settings.custom_daily_target;
         }
         document.getElementById('feeds-per-day').value = settings.feeds_per_day || 8;
+        const showLunar = settings.show_lunar === '1' || settings.show_lunar === true;
+        const toggle = document.getElementById('show-lunar-toggle');
+        if (toggle) toggle.setAttribute('aria-checked', String(showLunar));
+        window.AppPreferences?.setLunar(showLunar);
     } catch (e) { /* ignore */ }
+}
+
+async function toggleShowLunar() {
+    const toggle = document.getElementById('show-lunar-toggle');
+    if (!toggle) return;
+    const next = toggle.getAttribute('aria-checked') !== 'true';
+    toggle.setAttribute('aria-checked', String(next));
+    window.AppPreferences?.setLunar(next);
+    try {
+        await api('/api/settings', {
+            method: 'PUT',
+            body: JSON.stringify({ show_lunar: next ? '1' : '0' }),
+        });
+        showToast(next ? '已显示农历' : '已隐藏农历');
+    } catch (error) {
+        toggle.setAttribute('aria-checked', String(!next));
+        window.AppPreferences?.setLunar(!next);
+        showToast(error.message || '保存农历设置失败');
+    }
 }
 
 async function saveSettings() {
     const data = {
         feeds_per_day: parseInt(document.getElementById('feeds-per-day').value) || 8,
         custom_daily_target: document.getElementById('custom-target').value || '',
+        show_lunar: window.AppPreferences?.showLunar ? '1' : '0',
     };
     try {
         await api('/api/settings', { method: 'PUT', body: JSON.stringify(data) });
@@ -1096,6 +1417,10 @@ function generateHaYaml() {
     const port = document.getElementById('ha-port')?.value || '8964';
     const apiKey = document.getElementById('ha-api-key')?.value || '<YOUR_API_KEY>';
     const base = `http://${host}:${port}`;
+    const babyID = Number(BabySwitcher?.activeBabyId)
+        || Number(document.documentElement.dataset.activeBabyId)
+        || 0;
+    const haResource = path => `${base}/${path}${babyID > 0 ? `?baby_id=${babyID}` : ''}`;
 
     const sensors = [];
     const switches = [];
@@ -1157,7 +1482,7 @@ function generateHaYaml() {
             if (!cfg) return;
             lines.push(`  - platform: rest`);
             lines.push(`    name: "${cfg.name}"`);
-            lines.push(`    resource: "${base}/${cfg.resource}"`);
+            lines.push(`    resource: "${haResource(cfg.resource)}"`);
             lines.push(`    value_template: "${cfg.value_template}"`);
             if (cfg.unit) lines.push(`    unit_of_measurement: "${cfg.unit}"`);
             if (cfg.attrs.length > 0) {
@@ -1179,7 +1504,7 @@ function generateHaYaml() {
             lines.push(`  # ${sw.label}`);
             lines.push(`  - platform: rest`);
             lines.push(`    name: "${sw.label}"`);
-            lines.push(`    resource: "${base}/api/ha/button/${sw.id}"`);
+            lines.push(`    resource: "${haResource(`api/ha/button/${sw.id}`)}"`);
             lines.push(`    body_on: '{"state":"on"}'`);
             lines.push(`    body_off: '{"state":"off"}'`);
             lines.push(`    is_on_template: "{{ value_json.state == 'on' }}"`);

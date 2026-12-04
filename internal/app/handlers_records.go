@@ -256,17 +256,23 @@ func (a *App) quickRecord(w http.ResponseWriter, r *http.Request) {
 		timestamp = nowTimestamp()
 	}
 	targetDate := strings.TrimSpace(stringValue(input["date"]))
-	result, err := a.db.ExecContext(r.Context(),
-		`INSERT INTO records (baby_id, user_id, type, sub_type, amount, timestamp, food_unit)
-		 VALUES (1, ?, ?, ?, ?, ?, ?)`,
-		userID(user), stringValue(button["type"]), stringValue(button["sub_type"]),
-		nullableNumber(button["amount"]), timestamp, stringValue(button["food_unit"]),
-	)
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(r.Context(), babyID, recordCreateValues{
+		UserID:    userID(user),
+		Type:      stringValue(button["type"]),
+		SubType:   stringValue(button["sub_type"]),
+		Amount:    nullableNumber(button["amount"]),
+		Timestamp: timestamp,
+		FoodUnit:  stringValue(button["food_unit"]),
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "记录失败")
 		return
 	}
-	recordID, _ := result.LastInsertId()
 	a.addLog(r.Context(), user, "快速记录", "record", recordID,
 		fmt.Sprintf("%s @ %s", stringValue(button["label"]), timestamp))
 	summary, err := a.todaySummaryData(r.Context(), targetDate, user)
@@ -274,14 +280,23 @@ func (a *App) quickRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载今日概览失败")
 		return
 	}
+	if len(syncedBabyIDs) > 0 {
+		summary["synced_baby_ids"] = syncedBabyIDs
+		summary["synced_record_ids"] = syncedRecordIDs
+	}
 	summary["message"] = "记录成功"
 	summary["record_id"] = recordID
 	writeJSON(w, http.StatusCreated, summary)
 }
 
 func (a *App) recordDates(w http.ResponseWriter, r *http.Request) {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	rows, err := a.queryMaps(r.Context(),
-		"SELECT DISTINCT substr(timestamp, 1, 10) AS d FROM records ORDER BY d")
+		"SELECT DISTINCT substr(timestamp, 1, 10) AS d FROM records WHERE baby_id = ? ORDER BY d", babyID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载日期失败")
 		return
@@ -296,7 +311,13 @@ func (a *App) recordDates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) getRecord(w http.ResponseWriter, r *http.Request) {
-	record, err := a.queryOne(r.Context(), "SELECT * FROM records WHERE id = ?", pathID(r))
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	record, err := a.queryOne(r.Context(),
+		"SELECT * FROM records WHERE id = ? AND baby_id = ?", pathID(r), babyID)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "记录不存在")
 		return
@@ -309,6 +330,11 @@ func (a *App) getRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) getRecords(w http.ResponseWriter, r *http.Request) {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	recordDate := queryValue(r, "date", today().Format("2006-01-02"))
 	if _, err := parseDate(recordDate); err != nil {
 		writeError(w, http.StatusBadRequest, "日期格式无效，需 YYYY-MM-DD")
@@ -320,8 +346,8 @@ func (a *App) getRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start, end := dayRange(recordDate)
-	query := "SELECT * FROM records WHERE timestamp >= ? AND timestamp <= ?"
-	args := []any{start, end}
+	query := "SELECT * FROM records WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ?"
+	args := []any{babyID, start, end}
 	if recordType != "" {
 		query += " AND type = ?"
 		args = append(args, recordType)
@@ -360,25 +386,38 @@ func (a *App) createRecord(w http.ResponseWriter, r *http.Request) {
 	if timestamp == "" {
 		timestamp = nowTimestamp()
 	}
-	result, err := a.db.ExecContext(r.Context(),
-		`INSERT INTO records
-		 (baby_id, user_id, type, sub_type, amount, duration, color, consistency, temperature, note, timestamp, food_unit)
-		 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		userID(user), typ, subType, nullableNumber(input["amount"]), nullableNumber(input["duration"]),
-		stringValue(input["color"]), stringValue(input["consistency"]), nullableNumber(input["temperature"]),
-		stringValue(input["note"]), timestamp, stringValue(input["food_unit"]),
-	)
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(r.Context(), babyID, recordCreateValues{
+		UserID:      userID(user),
+		Type:        typ,
+		SubType:     subType,
+		Amount:      nullableNumber(input["amount"]),
+		Duration:    nullableNumber(input["duration"]),
+		Color:       stringValue(input["color"]),
+		Consistency: stringValue(input["consistency"]),
+		Temperature: nullableNumber(input["temperature"]),
+		Note:        stringValue(input["note"]),
+		Timestamp:   timestamp,
+		FoodUnit:    stringValue(input["food_unit"]),
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "创建记录失败")
 		return
 	}
-	recordID, _ := result.LastInsertId()
 	a.addLog(r.Context(), user, "创建记录", "record", recordID,
 		fmt.Sprintf("%s/%s %sml", typ, subType, stringValue(input["amount"])))
 	summary, err := a.todaySummaryData(r.Context(), stringValue(input["_date"]), user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载今日概览失败")
 		return
+	}
+	if len(syncedBabyIDs) > 0 {
+		summary["synced_baby_ids"] = syncedBabyIDs
+		summary["synced_record_ids"] = syncedRecordIDs
 	}
 	summary["message"] = "记录成功"
 	summary["record_id"] = recordID
@@ -391,8 +430,14 @@ func (a *App) updateRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	id := pathID(r)
-	existing, err := a.queryOne(r.Context(), "SELECT * FROM records WHERE id = ?", id)
+	existing, err := a.queryOne(r.Context(),
+		"SELECT * FROM records WHERE id = ? AND baby_id = ?", id, babyID)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "记录不存在")
 		return
@@ -412,7 +457,7 @@ func (a *App) updateRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	fields := []string{"type", "sub_type", "amount", "duration", "color", "consistency", "temperature", "note", "timestamp", "food_unit"}
 	updates := make([]string, 0, len(fields))
-	args := make([]any, 0, len(fields)+1)
+	args := make([]any, 0, len(fields)+2)
 	for _, field := range fields {
 		value, ok := input[field]
 		if !ok {
@@ -430,9 +475,9 @@ func (a *App) updateRecord(w http.ResponseWriter, r *http.Request) {
 		args = append(args, value)
 	}
 	if len(updates) > 0 {
-		args = append(args, id)
+		args = append(args, id, babyID)
 		if _, err := a.db.ExecContext(r.Context(),
-			"UPDATE records SET "+strings.Join(updates, ", ")+" WHERE id = ?", args...); err != nil {
+			"UPDATE records SET "+strings.Join(updates, ", ")+" WHERE id = ? AND baby_id = ?", args...); err != nil {
 			writeError(w, http.StatusInternalServerError, "更新记录失败")
 			return
 		}
@@ -453,8 +498,14 @@ func (a *App) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	id := pathID(r)
-	existing, err := a.queryOne(r.Context(), "SELECT * FROM records WHERE id = ?", id)
+	existing, err := a.queryOne(r.Context(),
+		"SELECT * FROM records WHERE id = ? AND baby_id = ?", id, babyID)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "记录不存在")
 		return
@@ -463,7 +514,8 @@ func (a *App) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载记录失败")
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), "DELETE FROM records WHERE id = ?", id); err != nil {
+	if _, err := a.db.ExecContext(r.Context(),
+		"DELETE FROM records WHERE id = ? AND baby_id = ?", id, babyID); err != nil {
 		writeError(w, http.StatusInternalServerError, "删除记录失败")
 		return
 	}
@@ -493,8 +545,13 @@ func (a *App) todaySummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) latestFeed(ctx context.Context) (map[string]any, error) {
+	babyID, err := a.effectiveBabyID(ctx)
+	if err != nil {
+		return nil, err
+	}
 	row, err := a.queryOne(ctx,
-		"SELECT * FROM records WHERE type = 'feed' ORDER BY timestamp DESC, id DESC LIMIT 1")
+		"SELECT * FROM records WHERE baby_id = ? AND type = 'feed' ORDER BY timestamp DESC, id DESC LIMIT 1",
+		babyID)
 	if isNoRows(err) {
 		return nil, nil
 	}
@@ -508,7 +565,11 @@ func (a *App) todaySummaryData(ctx context.Context, targetDate string, user map[
 	if _, err := parseDate(targetDate); err != nil {
 		return nil, fmt.Errorf("invalid date: %w", err)
 	}
-	baby, err := a.queryOne(ctx, "SELECT * FROM babies ORDER BY id LIMIT 1")
+	babyID, err := a.effectiveBabyID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	baby, err := a.queryOne(ctx, "SELECT * FROM babies WHERE id = ?", babyID)
 	if err != nil && !isNoRows(err) {
 		return nil, err
 	}
@@ -523,8 +584,8 @@ func (a *App) todaySummaryData(ctx context.Context, targetDate string, user map[
 	start, end := dayRange(targetDate)
 	records, err := a.queryMaps(ctx,
 		`SELECT * FROM records
-		 WHERE timestamp >= ? AND timestamp <= ? AND type IN ('feed', 'excrete')
-		 ORDER BY timestamp ASC, id ASC`, start, end)
+		 WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ? AND type IN ('feed', 'excrete')
+		 ORDER BY timestamp ASC, id ASC`, babyID, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -581,7 +642,7 @@ func (a *App) todaySummaryData(ctx context.Context, targetDate string, user map[
 		lastFeedTime = lastFeed["timestamp"]
 	}
 	recent, err := a.queryMaps(ctx,
-		"SELECT * FROM records ORDER BY timestamp DESC, id DESC LIMIT 5")
+		"SELECT * FROM records WHERE baby_id = ? ORDER BY timestamp DESC, id DESC LIMIT 5", babyID)
 	if err != nil {
 		return nil, err
 	}

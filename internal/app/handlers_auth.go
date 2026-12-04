@@ -28,10 +28,16 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "账号已被拒绝，请联系管理员")
 		return
 	}
-	a.setSession(w, sessionState{UserID: userID(user)})
+	activeBabyID, err := a.firstBabyID(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		return
+	}
+	a.setSession(w, sessionState{UserID: userID(user), ActiveBabyID: activeBabyID})
 	a.addLog(r.Context(), user, "登录", "user", userID(user), "用户 "+stringValue(user["username"])+" 登录")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"message": "登录成功",
+		"message":        "登录成功",
+		"active_baby_id": activeBabyID,
 		"user": map[string]any{
 			"id":       user["id"],
 			"username": user["username"],

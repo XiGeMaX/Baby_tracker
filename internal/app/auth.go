@@ -31,12 +31,14 @@ const (
 )
 
 type sessionState struct {
-	UserID    int64 `json:"user_id,omitempty"`
-	ExpiresAt int64 `json:"expires_at"`
+	UserID       int64 `json:"user_id,omitempty"`
+	ActiveBabyID int64 `json:"active_baby_id,omitempty"`
+	ExpiresAt    int64 `json:"expires_at"`
 }
 
 type requestState struct {
-	User map[string]any
+	User         map[string]any
+	ActiveBabyID int64
 }
 
 type requestStateKey struct{}

@@ -49,6 +49,16 @@ HA 传感器读取和快速记录接口都需要 API 密钥，通过以下任一
 
 > 已审批的网页会话也可读取传感器接口，但 Home Assistant 推荐使用独立 API 密钥。按钮写入只接受 API 密钥。
 
+### 多婴儿配置
+
+HA 的所有传感器和按钮接口都支持可选的 `baby_id` 查询参数。省略时继续使用最早创建的婴儿，因此升级前的配置无需修改。
+
+```yaml
+resource: "http://<IP>:8964/api/ha/status?baby_id=2"
+```
+
+可在 MCP 的 `baby_tracker_list_babies` 工具或网页 `/api/babies` 接口查询婴儿 ID。传感器与按钮响应会在 `attributes.baby_id` 中返回实际作用的婴儿。显式指定不存在的 ID 会返回 `400`，不会静默写入其他婴儿。
+
 ### 传感器配置
 
 ```yaml
@@ -60,6 +70,7 @@ sensor:
     unit_of_measurement: "ml"
     json_attributes_path: "$.attributes"
     json_attributes:
+      - baby_id
       - total_feed_ml
       - feed_count
       - target_ml
@@ -96,7 +107,7 @@ sensor:
 switch:
   - platform: rest
     name: "喂养-母乳30ml"
-    resource: "http://<IP>:8964/api/ha/button/1"
+    resource: "http://<IP>:8964/api/ha/button/1?baby_id=2"
     body_on: '{"state":"on"}'
     body_off: '{"state":"off"}'
     is_on_template: "{{ value_json.state == 'on' }}"
@@ -111,6 +122,7 @@ switch:
 - HA 打开开关时 POST 到 `resource` URL 触发记录
 - 记录成功后状态保持 `on` 2 秒，自动回弹 `off`
 - API 密钥通过 `Authorization: Bearer` 或 `X-API-Key` 请求头传递，也兼容旧的 URL 参数
+- `baby_id` 省略时记录到最早创建的婴儿；多婴儿家庭建议在每个资源中显式指定
 
 ---
 
@@ -150,6 +162,7 @@ HA 传感器接口统一返回实体结构：
   "state": 420,
   "attributes": {
     "unit_of_measurement": "ml",
+    "baby_id": 2,
     "feed_count": 6,
     "target_ml": 500,
     "urine_count": 5,
@@ -158,16 +171,16 @@ HA 传感器接口统一返回实体结构：
 }
 ```
 
-HA 配置应使用 `value_json.state` 读取主状态，并通过 `json_attributes_path: "$.attributes"` 读取属性。`date=YYYY-MM-DD` 参数可指定需要查询的日期。
+HA 配置应使用 `value_json.state` 读取主状态，并通过 `json_attributes_path: "$.attributes"` 读取属性。`date=YYYY-MM-DD` 参数可指定需要查询的日期，`baby_id=<ID>` 可指定婴儿。
 
 ### 传感器 API（需要认证）
 
 | 端点 | 方法 | 认证 | 说明 |
 |---|---|---|---|
-| `/api/ha/status` | GET | **需要** | 今日概览（奶量、排泄、进度） |
-| `/api/ha/feed-today` | GET | **需要** | 今日喂养详情 |
-| `/api/ha/last-feed` | GET | **需要** | 上次喂养信息 |
-| `/api/ha/excrete-today` | GET | **需要** | 今日排泄详情 |
+| `/api/ha/status` | GET | **需要** | 指定婴儿的今日概览（奶量、排泄、进度） |
+| `/api/ha/feed-today` | GET | **需要** | 指定婴儿的今日喂养详情 |
+| `/api/ha/last-feed` | GET | **需要** | 指定婴儿的上次喂养信息 |
+| `/api/ha/excrete-today` | GET | **需要** | 指定婴儿的今日排泄详情 |
 
 ### 开关 API
 
@@ -194,9 +207,11 @@ HA 打开开关 → POST /api/ha/button/<id>
          验证 API 密钥
          ┌─ 无效 → 返回 401 未授权
          └─ 有效 ↓
-         创建记录（备注标记 [HA]）
+         创建记录（备注标记 [HA]，源婴儿始终写入）
+         若开启同时记录，目标婴儿获得独立副本
          日志记录：用户 HA/<admin>，操作 HA快速记录
-         返回 state: "on"
+         返回 state: "on"、baby_id、record_id
+         同步时附带 synced_baby_ids、synced_record_ids
                 ↓
          2 秒后状态自动变为 "off"
                 ↓
@@ -219,3 +234,5 @@ HA 轮询 GET /api/ha/button/<id>
 5. **时区**：Baby Tracker 容器已设置 `TZ=Asia/Shanghai`，API 返回的时间为北京时间
 6. **密钥存储**：建议将 API 密钥存入 HA 的 `secrets.yaml`，避免在配置文件中明文暴露
 7. **记录标识**：通过 HA 创建的记录，备注栏自动标记 `[HA]`，操作日志显示 `HA/<管理员昵称>`
+8. **婴儿隔离**：不传 `baby_id` 时使用最早创建的婴儿；多婴儿家庭应在资源 URL 中显式传入 `baby_id`
+9. **同时记录**：只在新增时复制到配置的目标婴儿，后续在网页、HA 或 MCP 中编辑或删除不会联动其他副本

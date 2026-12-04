@@ -102,7 +102,11 @@ func (a *App) getVaccineSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[string]any, string, error) {
-	baby, err := a.queryOne(ctx, "SELECT * FROM babies ORDER BY id LIMIT 1")
+	babyID, err := a.effectiveBabyID(ctx)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	baby, err := a.queryOne(ctx, "SELECT * FROM babies WHERE id = ?", babyID)
 	if err != nil && !isNoRows(err) {
 		return nil, nil, "", err
 	}
@@ -117,7 +121,8 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 	ageDays := int(todayDate.Sub(birth).Hours() / 24)
 	ageMonths := float64(ageDays) / 30.44
 
-	recordRows, err := a.queryMaps(ctx, "SELECT * FROM vaccine_records ORDER BY vaccinated_date, id")
+	recordRows, err := a.queryMaps(ctx,
+		"SELECT * FROM vaccine_records WHERE baby_id = ? ORDER BY vaccinated_date, id", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -125,7 +130,8 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 	for _, row := range recordRows {
 		recordMap[doseKey(stringValue(row["vaccine_name"]), intValue(row["dose_index"]))] = row
 	}
-	overrideRows, err := a.queryMaps(ctx, "SELECT * FROM vaccine_plan_overrides")
+	overrideRows, err := a.queryMaps(ctx,
+		"SELECT * FROM vaccine_plan_overrides WHERE baby_id = ?", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -134,7 +140,8 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 		overrideMap[doseKey(stringValue(row["vaccine_name"]), intValue(row["dose_index"]))] =
 			stringValue(row["custom_due_date"])
 	}
-	deletedRows, err := a.queryMaps(ctx, "SELECT * FROM vaccine_plan_deleted")
+	deletedRows, err := a.queryMaps(ctx,
+		"SELECT * FROM vaccine_plan_deleted WHERE baby_id = ?", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -142,7 +149,8 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 	for _, row := range deletedRows {
 		deleted[doseKey(stringValue(row["vaccine_name"]), intValue(row["dose_index"]))] = true
 	}
-	customRows, err := a.queryMaps(ctx, "SELECT * FROM vaccine_custom_plans ORDER BY due_date, id")
+	customRows, err := a.queryMaps(ctx,
+		"SELECT * FROM vaccine_custom_plans WHERE baby_id = ? ORDER BY due_date, id", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -325,16 +333,26 @@ func (a *App) addVaccineRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "接种日期格式无效")
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(),
-		`INSERT OR REPLACE INTO vaccine_records
-		 (vaccine_name, dose_index, vaccinated_date, note) VALUES (?, ?, ?, ?)`,
-		name, doseIndex, vaccinatedDate, stringValue(input["note"])); err != nil {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createVaccineRecordSynced(
+		r.Context(), babyID, name, int(doseIndex), vaccinatedDate, stringValue(input["note"]),
+	)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "记录疫苗失败")
 		return
 	}
 	a.addLog(r.Context(), user, "记录疫苗", "vaccine", 0,
 		fmt.Sprintf("%s第%d剂", name, doseIndex))
-	writeJSON(w, http.StatusOK, map[string]any{"message": "已记录"})
+	response := map[string]any{"message": "已记录", "record_id": recordID}
+	if len(syncedBabyIDs) > 0 {
+		response["synced_baby_ids"] = syncedBabyIDs
+		response["synced_record_ids"] = syncedRecordIDs
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (a *App) deleteVaccineRecord(w http.ResponseWriter, r *http.Request) {
@@ -350,9 +368,14 @@ func (a *App) deleteVaccineRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimSpace(stringValue(input["vaccine_name"]))
 	doseIndex := intValue(input["dose_index"])
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if _, err := a.db.ExecContext(r.Context(),
-		"DELETE FROM vaccine_records WHERE vaccine_name = ? AND dose_index = ?",
-		name, doseIndex); err != nil {
+		"DELETE FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
+		babyID, name, doseIndex); err != nil {
 		writeError(w, http.StatusInternalServerError, "删除疫苗记录失败")
 		return
 	}
@@ -383,23 +406,29 @@ func (a *App) updateVaccinePlanDate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "计划日期格式无效")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	record, _ := a.queryOne(r.Context(),
-		"SELECT id FROM vaccine_records WHERE vaccine_name = ? AND dose_index = ?", name, doseIndex)
+		"SELECT id FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
+		babyID, name, doseIndex)
 	if record != nil {
 		writeError(w, http.StatusBadRequest, "已接种的项目不能修改计划日期")
 		return
 	}
 	custom, _ := a.queryOne(r.Context(),
-		"SELECT id FROM vaccine_custom_plans WHERE vaccine_name = ? AND dose_index = ?", name, doseIndex)
-	var err error
+		"SELECT id FROM vaccine_custom_plans WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
+		babyID, name, doseIndex)
 	if custom != nil {
 		_, err = a.db.ExecContext(r.Context(),
-			"UPDATE vaccine_custom_plans SET due_date = ? WHERE vaccine_name = ? AND dose_index = ?",
-			customDueDate, name, doseIndex)
+			"UPDATE vaccine_custom_plans SET due_date = ? WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
+			customDueDate, babyID, name, doseIndex)
 	} else {
 		_, err = a.db.ExecContext(r.Context(),
-			"INSERT OR REPLACE INTO vaccine_plan_overrides (vaccine_name, dose_index, custom_due_date) VALUES (?, ?, ?)",
-			name, doseIndex, customDueDate)
+			"INSERT OR REPLACE INTO vaccine_plan_overrides (baby_id, vaccine_name, dose_index, custom_due_date) VALUES (?, ?, ?, ?)",
+			babyID, name, doseIndex, customDueDate)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "修改计划日期失败")
@@ -427,8 +456,14 @@ func (a *App) deleteVaccinePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "参数不完整")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	record, _ := a.queryOne(r.Context(),
-		"SELECT id FROM vaccine_records WHERE vaccine_name = ? AND dose_index = ?", name, doseIndex)
+		"SELECT id FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
+		babyID, name, doseIndex)
 	if record != nil {
 		writeError(w, http.StatusBadRequest, "已接种的项目不能删除")
 		return
@@ -440,10 +475,12 @@ func (a *App) deleteVaccinePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	_, err = tx.ExecContext(r.Context(),
-		"INSERT OR IGNORE INTO vaccine_plan_deleted (vaccine_name, dose_index) VALUES (?, ?)", name, doseIndex)
+		"INSERT OR IGNORE INTO vaccine_plan_deleted (baby_id, vaccine_name, dose_index) VALUES (?, ?, ?)",
+		babyID, name, doseIndex)
 	if err == nil {
 		_, err = tx.ExecContext(r.Context(),
-			"DELETE FROM vaccine_plan_overrides WHERE vaccine_name = ? AND dose_index = ?", name, doseIndex)
+			"DELETE FROM vaccine_plan_overrides WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
+			babyID, name, doseIndex)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -480,6 +517,11 @@ func (a *App) addVaccineCustomPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请至少添加一剂")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	todayString := today().Format("2006-01-02")
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -499,15 +541,14 @@ func (a *App) addVaccineCustomPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		note := stringValue(dose["note"])
 		if dueDate == todayString {
-			_, err = tx.ExecContext(r.Context(),
-				`INSERT OR REPLACE INTO vaccine_records
-				 (vaccine_name, dose_index, vaccinated_date, note) VALUES (?, ?, ?, ?)`,
-				name, doseIndex, dueDate, note)
+			_, _, _, err = a.insertVaccineSyncedTx(
+				r.Context(), tx, babyID, name, int(doseIndex), dueDate, note,
+			)
 		} else {
 			_, err = tx.ExecContext(r.Context(),
 				`INSERT OR REPLACE INTO vaccine_custom_plans
-				 (vaccine_name, dose_index, due_date, note) VALUES (?, ?, ?, ?)`,
-				name, doseIndex, dueDate, note)
+				 (baby_id, vaccine_name, dose_index, due_date, note) VALUES (?, ?, ?, ?, ?)`,
+				babyID, name, doseIndex, dueDate, note)
 		}
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "添加疫苗计划失败")
@@ -537,9 +578,14 @@ func (a *App) deleteVaccineCustomPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimSpace(stringValue(input["vaccine_name"]))
 	doseIndex := intValue(input["dose_index"])
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if _, err := a.db.ExecContext(r.Context(),
-		"DELETE FROM vaccine_custom_plans WHERE vaccine_name = ? AND dose_index = ?",
-		name, doseIndex); err != nil {
+		"DELETE FROM vaccine_custom_plans WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
+		babyID, name, doseIndex); err != nil {
 		writeError(w, http.StatusInternalServerError, "删除自定义计划失败")
 		return
 	}
@@ -554,7 +600,13 @@ func (a *App) getVaccineDates(w http.ResponseWriter, r *http.Request) {
 		"overdue":    []string{},
 		"upcoming":   []string{},
 	}
-	records, err := a.queryMaps(r.Context(), "SELECT vaccinated_date FROM vaccine_records")
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	records, err := a.queryMaps(r.Context(),
+		"SELECT vaccinated_date FROM vaccine_records WHERE baby_id = ?", babyID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载疫苗日期失败")
 		return
@@ -566,7 +618,7 @@ func (a *App) getVaccineDates(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	result["vaccinated"] = vaccinated
-	schedule, _, message, err := a.vaccineScheduleData(r.Context())
+	schedule, _, message, err := a.vaccineScheduleData(withBabyID(r.Context(), babyID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载疫苗日期失败")
 		return
@@ -597,8 +649,13 @@ func (a *App) getVaccineDayRecords(w http.ResponseWriter, r *http.Request) {
 		"vaccinated": []map[string]any{},
 		"planned":    []map[string]any{},
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	records, err := a.queryMaps(r.Context(),
-		"SELECT * FROM vaccine_records WHERE vaccinated_date = ? ORDER BY id", recordDate)
+		"SELECT * FROM vaccine_records WHERE baby_id = ? AND vaccinated_date = ? ORDER BY id", babyID, recordDate)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载疫苗记录失败")
 		return
@@ -659,7 +716,11 @@ func (a *App) getHealthSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) healthScheduleData(ctx context.Context) ([]map[string]any, map[string]any, string, error) {
-	baby, err := a.queryOne(ctx, "SELECT * FROM babies ORDER BY id LIMIT 1")
+	babyID, err := a.effectiveBabyID(ctx)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	baby, err := a.queryOne(ctx, "SELECT * FROM babies WHERE id = ?", babyID)
 	if err != nil && !isNoRows(err) {
 		return nil, nil, "", err
 	}
@@ -671,7 +732,8 @@ func (a *App) healthScheduleData(ctx context.Context) ([]map[string]any, map[str
 		return nil, nil, "出生日期格式无效", nil
 	}
 	isPremature := boolValue(baby["is_premature"])
-	records, err := a.queryMaps(ctx, "SELECT * FROM health_followup_records")
+	records, err := a.queryMaps(ctx,
+		"SELECT * FROM health_followup_records WHERE baby_id = ?", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -679,7 +741,8 @@ func (a *App) healthScheduleData(ctx context.Context) ([]map[string]any, map[str
 	for _, row := range records {
 		recordMap[stringValue(row["label"])] = row
 	}
-	overrides, err := a.queryMaps(ctx, "SELECT * FROM health_followup_overrides")
+	overrides, err := a.queryMaps(ctx,
+		"SELECT * FROM health_followup_overrides WHERE baby_id = ?", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -791,9 +854,14 @@ func (a *App) addHealthRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "随访日期格式无效")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if _, err := a.db.ExecContext(r.Context(),
-		"INSERT OR REPLACE INTO health_followup_records (label, completed_date, note) VALUES (?, ?, ?)",
-		label, completedDate, strings.TrimSpace(stringValue(input["note"]))); err != nil {
+		"INSERT OR REPLACE INTO health_followup_records (baby_id, label, completed_date, note) VALUES (?, ?, ?, ?)",
+		babyID, label, completedDate, strings.TrimSpace(stringValue(input["note"]))); err != nil {
 		writeError(w, http.StatusInternalServerError, "记录随访失败")
 		return
 	}
@@ -812,8 +880,13 @@ func (a *App) deleteHealthRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "缺少随访名称")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if _, err := a.db.ExecContext(r.Context(),
-		"DELETE FROM health_followup_records WHERE label = ?", label); err != nil {
+		"DELETE FROM health_followup_records WHERE baby_id = ? AND label = ?", babyID, label); err != nil {
 		writeError(w, http.StatusInternalServerError, "删除随访失败")
 		return
 	}
@@ -842,9 +915,14 @@ func (a *App) updateHealthPlanDate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "计划日期格式无效")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if _, err := a.db.ExecContext(r.Context(),
-		"INSERT OR REPLACE INTO health_followup_overrides (label, custom_due_date) VALUES (?, ?)",
-		label, customDueDate); err != nil {
+		"INSERT OR REPLACE INTO health_followup_overrides (baby_id, label, custom_due_date) VALUES (?, ?, ?)",
+		babyID, label, customDueDate); err != nil {
 		writeError(w, http.StatusInternalServerError, "修改随访日期失败")
 		return
 	}
@@ -858,7 +936,12 @@ func (a *App) getHealthDates(w http.ResponseWriter, r *http.Request) {
 		"upcoming":  []string{},
 		"overdue":   []string{},
 	}
-	schedule, _, message, err := a.healthScheduleData(r.Context())
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	schedule, _, message, err := a.healthScheduleData(withBabyID(r.Context(), babyID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载随访日期失败")
 		return
@@ -892,8 +975,14 @@ func (a *App) getHealthDayRecords(w http.ResponseWriter, r *http.Request) {
 		"completed": []map[string]any{},
 		"planned":   []map[string]any{},
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	records, err := a.queryMaps(r.Context(),
-		"SELECT * FROM health_followup_records WHERE completed_date = ? ORDER BY id", recordDate)
+		"SELECT * FROM health_followup_records WHERE baby_id = ? AND completed_date = ? ORDER BY id",
+		babyID, recordDate)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载随访失败")
 		return
@@ -933,8 +1022,13 @@ func (a *App) getHealthDayRecords(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) getCountdowns(w http.ResponseWriter, r *http.Request) {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	rows, err := a.queryMaps(r.Context(),
-		"SELECT * FROM countdown_events ORDER BY target_date, id")
+		"SELECT * FROM countdown_events WHERE baby_id = ? ORDER BY target_date, id", babyID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载倒数日失败")
 		return
@@ -972,9 +1066,14 @@ func (a *App) addCountdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "日期格式无效")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if _, err := a.db.ExecContext(r.Context(),
-		"INSERT INTO countdown_events (title, target_date, note) VALUES (?, ?, ?)",
-		title, targetDate, strings.TrimSpace(stringValue(input["note"]))); err != nil {
+		"INSERT INTO countdown_events (baby_id, title, target_date, note) VALUES (?, ?, ?, ?)",
+		babyID, title, targetDate, strings.TrimSpace(stringValue(input["note"]))); err != nil {
 		writeError(w, http.StatusInternalServerError, "添加倒数日失败")
 		return
 	}
@@ -1003,11 +1102,21 @@ func (a *App) updateCountdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "日期格式无效")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	id := pathID(r)
-	if _, err := a.db.ExecContext(r.Context(),
-		"UPDATE countdown_events SET title = ?, target_date = ?, note = ? WHERE id = ?",
-		title, targetDate, strings.TrimSpace(stringValue(input["note"])), id); err != nil {
+	result, err := a.db.ExecContext(r.Context(),
+		"UPDATE countdown_events SET title = ?, target_date = ?, note = ? WHERE id = ? AND baby_id = ?",
+		title, targetDate, strings.TrimSpace(stringValue(input["note"])), id, babyID)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "更新倒数日失败")
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "倒数日不存在")
 		return
 	}
 	a.addLog(r.Context(), user, "修改倒数日", "countdown", id, title+" → "+targetDate)
@@ -1020,10 +1129,20 @@ func (a *App) deleteCountdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	id := pathID(r)
-	if _, err := a.db.ExecContext(r.Context(),
-		"DELETE FROM countdown_events WHERE id = ?", id); err != nil {
+	result, err := a.db.ExecContext(r.Context(),
+		"DELETE FROM countdown_events WHERE id = ? AND baby_id = ?", id, babyID)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "删除倒数日失败")
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "倒数日不存在")
 		return
 	}
 	a.addLog(r.Context(), user, "删除倒数日", "countdown", id, "")

@@ -18,6 +18,15 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
+document.addEventListener('baby-tracker:baby-changed', () => {
+    if (document.getElementById('trends-page') || document.getElementById('growth-page') || document.getElementById('admin-settings-card')) {
+        return;
+    }
+    if (document.getElementById('quick-buttons') || document.getElementById('recent-records')) {
+        refreshDashboard();
+    }
+});
+
 // 手动刷新（带旋转动画）
 async function refreshDashboard() {
     try {
@@ -117,7 +126,7 @@ async function quickRecord(btnId, label, scrollY = window.scrollY) {
         const now = new Date();
         const timestamp = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}-${String(now.getDate()).padStart(2,'0')} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}:${String(now.getSeconds()).padStart(2,'0')}`;
         const data = await api(`/api/quick-record/${btnId}`, { method: 'POST', body: JSON.stringify({ timestamp, date: getLocalDate() }) });
-        showToast(`${label} - 记录成功`);
+        showToast(`${label} - 记录成功${syncToastSuffix(data)}`);
         // API 直接返回更新后的概览数据，无需二次请求
         dashboardData = data;
         renderDashboard(data);

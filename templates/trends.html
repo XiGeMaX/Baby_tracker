@@ -9,9 +9,18 @@
             <h1 class="page-title trends-title">趋势</h1>
             <p class="page-subtitle trends-period-copy" id="trends-period-copy">近 14 天</p>
         </div>
+        <div class="page-actions">
+            <div class="baby-switcher is-loading" data-baby-switcher>
+                <span class="baby-switcher-mark" aria-hidden="true"><i data-lucide="baby"></i></span>
+                <label class="sr-only" for="trends-baby-switcher">切换当前婴儿</label>
+                <select id="trends-baby-switcher" class="input-field" aria-label="切换当前婴儿">
+                    <option value="">加载中</option>
+                </select>
+            </div>
+        </div>
     </header>
 
-    <section class="card trend-panel growth-panel trend-reveal" aria-labelledby="growth-heading">
+    <section id="growth-panel" class="card trend-panel growth-panel trend-reveal" aria-labelledby="growth-heading">
         <div class="trend-panel-header">
             <div class="trend-panel-heading">
                 <span class="trend-icon-well"><i data-lucide="ruler" class="h-4 w-4"></i></span>
@@ -60,53 +69,57 @@
             </button>
         </div>
 
-        <div class="growth-chart-wrap">
-            <canvas id="growth-chart" role="img" aria-label="体重和身高成长曲线"></canvas>
-            <div id="growth-empty" class="trend-empty-state is-hidden">
-                <span class="trend-empty-icon"><i data-lucide="line-chart" class="h-4 w-4"></i></span>
-                <p>还没有成长记录</p>
-                <button type="button" class="trend-text-button" onclick="showGrowthModal()">添加第一条记录</button>
-            </div>
-        </div>
-
-        <div class="growth-table-header">
-            <button type="button" class="growth-table-toggle" id="growth-table-toggle"
-                aria-expanded="false" aria-controls="growth-table-shell" onclick="toggleGrowthTable()">
-                <span class="growth-table-heading-copy">
-                    <span class="growth-table-title">最近记录</span>
-                    <span class="growth-table-count" id="growth-record-count">0 条</span>
-                </span>
-                <span class="growth-table-toggle-hint">
-                    <span id="growth-table-toggle-label">展开</span>
-                    <i data-lucide="chevron-down" class="h-3.5 w-3.5"></i>
-                </span>
-            </button>
-        </div>
-        <div class="growth-table-shell" id="growth-table-shell" aria-hidden="true" inert>
-            <div class="growth-table-shell-inner">
-                <div class="growth-table-scroll">
-                    <table class="growth-table">
-                        <thead>
-                            <tr>
-                                <th scope="col">日期</th>
-                                <th scope="col">体重</th>
-                                <th scope="col">身高</th>
-                                <th scope="col" class="growth-note-column">备注</th>
-                                <th scope="col" class="growth-actions-column"><span class="sr-only">操作</span></th>
-                            </tr>
-                        </thead>
-                        <tbody id="growth-table-body">
-                            <tr><td colspan="5" class="growth-table-empty">暂无记录</td></tr>
-                        </tbody>
-                    </table>
+        <div id="growth-visual-shell" class="growth-visual-shell">
+            <div class="growth-visual-inner">
+                <div class="growth-chart-wrap">
+                    <canvas id="growth-chart" role="img" aria-label="体重和身高成长曲线"></canvas>
+                    <div id="growth-empty" class="trend-empty-state is-hidden">
+                        <span class="trend-empty-icon"><i data-lucide="line-chart" class="h-4 w-4"></i></span>
+                        <p>还没有成长记录</p>
+                        <button type="button" class="trend-text-button" onclick="showGrowthModal()">添加第一条记录</button>
+                    </div>
                 </div>
-                <div class="growth-history-footer">
-                    <span class="growth-history-summary" id="growth-history-summary" aria-live="polite">显示最近 5 条</span>
-                    <button type="button" class="growth-history-more" id="growth-history-more"
-                        onclick="showMoreGrowthHistory()">
-                        <span id="growth-history-more-label">显示更早记录</span>
-                        <i data-lucide="chevron-down" class="h-3.5 w-3.5"></i>
+
+                <div class="growth-table-header">
+                    <button type="button" class="growth-table-toggle" id="growth-table-toggle"
+                        aria-expanded="false" aria-controls="growth-table-shell" onclick="toggleGrowthTable()">
+                        <span class="growth-table-heading-copy">
+                            <span class="growth-table-title">最近记录</span>
+                            <span class="growth-table-count" id="growth-record-count">0 条</span>
+                        </span>
+                        <span class="growth-table-toggle-hint">
+                            <span id="growth-table-toggle-label">展开</span>
+                            <i data-lucide="chevron-down" class="h-3.5 w-3.5"></i>
+                        </span>
                     </button>
+                </div>
+                <div class="growth-table-shell" id="growth-table-shell" aria-hidden="true" inert>
+                    <div class="growth-table-shell-inner">
+                        <div class="growth-table-scroll">
+                            <table class="growth-table">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">日期</th>
+                                        <th scope="col">体重</th>
+                                        <th scope="col">身高</th>
+                                        <th scope="col" class="growth-note-column">备注</th>
+                                        <th scope="col" class="growth-actions-column"><span class="sr-only">操作</span></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="growth-table-body">
+                                    <tr><td colspan="5" class="growth-table-empty">暂无记录</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        <div class="growth-history-footer">
+                            <span class="growth-history-summary" id="growth-history-summary" aria-live="polite">显示最近 5 条</span>
+                            <button type="button" class="growth-history-more" id="growth-history-more"
+                                onclick="showMoreGrowthHistory()">
+                                <span id="growth-history-more-label">显示更早记录</span>
+                                <i data-lucide="chevron-down" class="h-3.5 w-3.5"></i>
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>

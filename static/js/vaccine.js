@@ -37,6 +37,13 @@ function initVaccine() {
 }
 
 document.addEventListener('DOMContentLoaded', initVaccine);
+document.addEventListener('baby-tracker:baby-changed', () => {
+    if (document.querySelector('.growth-page')) initVaccine();
+});
+document.addEventListener('baby-tracker:preferences-changed', event => {
+    if (event.detail?.show_lunar === undefined) return;
+    if (document.getElementById('cal-grid')) renderCalendar();
+});
 
 // ── Tab 切换 ─────────────────────────────────────────────
 function switchTab(tab, options = {}) {
@@ -535,11 +542,11 @@ async function saveVaccineRecord() {
     const vaccinatedDate = document.getElementById('vm-date').value || new Date().toISOString().slice(0, 10);
     const note = document.getElementById('vm-note').value;
     try {
-        await api('/api/vaccine/record', {
+        const data = await api('/api/vaccine/record', {
             method: 'POST',
             body: JSON.stringify({ vaccine_name: name, dose_index: doseIndex, vaccinated_date: vaccinatedDate, note })
         });
-        showToast(`${name} 第${doseIndex}剂 已记录`);
+        showToast(`${name} 第${doseIndex}剂 已记录${syncToastSuffix(data)}`);
         closeVaccineModal();
         await loadVaccine();
         // 提示下一次同项目接种时间
@@ -1251,6 +1258,9 @@ function renderCalendar() {
     }
     for (let d = 1; d <= daysInMonth; d++) {
         const dateStr = `${calYear}-${String(calMonth+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+        const lunar = window.AppPreferences?.showLunar
+            ? window.ThemeControls?.lunarDay?.(dateStr) || ''
+            : '';
         const isToday = dateStr === today;
         const isSelected = dateStr === selectedDate;
         const hasRecord = recordDates.has(dateStr);
@@ -1278,7 +1288,16 @@ function renderCalendar() {
             dotsHtml += '</div>';
         }
 
-        html += `<div class="${cls}" onclick="selectDate('${dateStr}')">${d}${dotsHtml}</div>`;
+        html += `
+            <div class="${cls}" onclick="selectDate('${dateStr}')" role="button" tabindex="0"
+                aria-label="${calYear}年${calMonth + 1}月${d}日${lunar ? `，农历${esc(lunar)}` : ''}"
+                onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectDate('${dateStr}')}">
+                <span class="cal-day-copy">
+                    <span class="cal-day-number">${d}</span>
+                    ${lunar ? `<span class="cal-day-lunar">${esc(lunar)}</span>` : ''}
+                </span>
+                ${dotsHtml}
+            </div>`;
     }
     grid.innerHTML = html;
 }

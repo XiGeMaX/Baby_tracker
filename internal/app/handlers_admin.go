@@ -9,7 +9,12 @@ import (
 )
 
 func (a *App) getBaby(w http.ResponseWriter, r *http.Request) {
-	baby, err := a.queryOne(r.Context(), "SELECT * FROM babies ORDER BY id LIMIT 1")
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	baby, err := a.queryOne(r.Context(), "SELECT * FROM babies WHERE id = ?", babyID)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "未找到婴儿信息")
 		return
@@ -56,20 +61,14 @@ func (a *App) updateBaby(w http.ResponseWriter, r *http.Request) {
 	if boolValue(input["is_premature"]) {
 		premature = 1
 	}
-	baby, err := a.queryOne(r.Context(), "SELECT id FROM babies ORDER BY id LIMIT 1")
-	if err != nil && !isNoRows(err) {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if baby == nil {
-		_, err = a.db.ExecContext(r.Context(),
-			"INSERT INTO babies (name, gender, birth_date, weight, is_premature) VALUES (?, ?, ?, ?, ?)",
-			name, gender, birthDate, weight, premature)
-	} else {
-		_, err = a.db.ExecContext(r.Context(),
-			"UPDATE babies SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ? WHERE id = ?",
-			name, gender, birthDate, weight, premature, intValue(baby["id"]))
-	}
+	_, err = a.db.ExecContext(r.Context(),
+		"UPDATE babies SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ? WHERE id = ?",
+		name, gender, birthDate, weight, premature, babyID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "更新婴儿信息失败")
 		return
@@ -78,7 +77,7 @@ func (a *App) updateBaby(w http.ResponseWriter, r *http.Request) {
 	if premature == 1 {
 		kind = "早产儿"
 	}
-	a.addLog(r.Context(), user, "修改婴儿信息", "baby", 1,
+	a.addLog(r.Context(), user, "修改婴儿信息", "baby", babyID,
 		fmt.Sprintf("%s/%skg/%s", name, formatNumber(weight), kind))
 	writeJSON(w, http.StatusOK, map[string]any{"message": "已更新"})
 }
@@ -150,7 +149,12 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) getMilkEstimate(w http.ResponseWriter, r *http.Request) {
-	baby, err := a.queryOne(r.Context(), "SELECT * FROM babies ORDER BY id LIMIT 1")
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	baby, err := a.queryOne(r.Context(), "SELECT * FROM babies WHERE id = ?", babyID)
 	if err != nil && !isNoRows(err) {
 		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
 		return

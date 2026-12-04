@@ -31,13 +31,13 @@ var backupColumns = map[string][]string{
 	"users":                     {"id", "username", "password_hash", "nickname", "role", "status", "created_at"},
 	"quick_buttons":             {"id", "type", "sub_type", "label", "amount", "sort_order", "is_active", "food_unit", "created_at"},
 	"weight_logs":               {"id", "baby_id", "weight", "height", "recorded_date", "note", "created_at"},
-	"vaccine_records":           {"id", "vaccine_name", "dose_index", "vaccinated_date", "note", "created_at"},
-	"vaccine_plan_overrides":    {"vaccine_name", "dose_index", "custom_due_date"},
-	"vaccine_plan_deleted":      {"vaccine_name", "dose_index"},
-	"vaccine_custom_plans":      {"vaccine_name", "dose_index", "due_date", "note"},
-	"health_followup_records":   {"id", "label", "completed_date", "note", "created_at"},
-	"health_followup_overrides": {"label", "custom_due_date"},
-	"countdown_events":          {"id", "title", "target_date", "note", "created_at"},
+	"vaccine_records":           {"id", "baby_id", "vaccine_name", "dose_index", "vaccinated_date", "note", "created_at"},
+	"vaccine_plan_overrides":    {"baby_id", "vaccine_name", "dose_index", "custom_due_date"},
+	"vaccine_plan_deleted":      {"baby_id", "vaccine_name", "dose_index"},
+	"vaccine_custom_plans":      {"id", "baby_id", "vaccine_name", "dose_index", "due_date", "note", "created_at"},
+	"health_followup_records":   {"id", "baby_id", "label", "completed_date", "note", "created_at"},
+	"health_followup_overrides": {"baby_id", "label", "custom_due_date"},
+	"countdown_events":          {"id", "baby_id", "title", "target_date", "note", "created_at"},
 }
 
 var restoreOrder = []string{
@@ -52,7 +52,11 @@ func (a *App) exportCSV(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	rows, err := a.queryMaps(r.Context(), "SELECT * FROM records ORDER BY timestamp DESC, id DESC")
+	rows, err := a.queryMaps(r.Context(), `
+		SELECT records.*, babies.name AS baby_name
+		FROM records
+		LEFT JOIN babies ON babies.id = records.baby_id
+		ORDER BY records.timestamp DESC, records.id DESC`)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "导出失败")
 		return
@@ -69,7 +73,7 @@ func (a *App) exportCSV(w http.ResponseWriter, r *http.Request) {
 	var output bytes.Buffer
 	output.Write([]byte{0xEF, 0xBB, 0xBF})
 	writer := csv.NewWriter(&output)
-	_ = writer.Write([]string{"ID", "类型", "子类型", "量(ml)", "时长(分)", "颜色", "性状", "体温", "备注", "时间"})
+	_ = writer.Write([]string{"ID", "婴儿", "类型", "子类型", "量(ml)", "时长(分)", "颜色", "性状", "体温", "备注", "时间"})
 	for _, row := range rows {
 		typ := stringValue(row["type"])
 		subType := stringValue(row["sub_type"])
@@ -81,6 +85,7 @@ func (a *App) exportCSV(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = writer.Write([]string{
 			cellString(row["id"]),
+			stringValue(row["baby_name"]),
 			typ,
 			subType,
 			cellString(row["amount"]),
@@ -114,7 +119,7 @@ func (a *App) backupExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := backupPayload{
-		Version:    1,
+		Version:    2,
 		ExportedAt: time.Now().Format(time.RFC3339Nano),
 		Tables:     make(map[string]backupTable, len(backupColumns)),
 	}
@@ -179,6 +184,58 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 	if payload.Version == nil || payload.Tables == nil {
 		writeError(w, http.StatusBadRequest, "无效的备份文件格式")
 		return
+	}
+	version, err := backupVersionNumber(payload.Version)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "备份版本无效")
+		return
+	}
+	if version > 2 {
+		writeError(w, http.StatusBadRequest, "备份版本高于当前支持版本")
+		return
+	}
+	if version < 2 {
+		legacyBabyID := int64(0)
+		if babies, ok := payload.Tables["babies"]; ok {
+			for _, row := range babies.Rows {
+				id := intValue(row["id"])
+				if id > 0 && (legacyBabyID == 0 || id < legacyBabyID) {
+					legacyBabyID = id
+				}
+			}
+		}
+		if legacyBabyID == 0 {
+			legacyBabyID, err = a.firstBabyID(r.Context())
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "备份缺少可用的婴儿归属")
+				return
+			}
+		}
+		for _, table := range babyScopedBackupTables {
+			data, ok := payload.Tables[table]
+			if !ok {
+				continue
+			}
+			hasBabyID := false
+			for _, column := range data.Columns {
+				if column == "baby_id" {
+					hasBabyID = true
+					break
+				}
+			}
+			if !hasBabyID {
+				data.Columns = append(data.Columns, "baby_id")
+			}
+			for index := range data.Rows {
+				if data.Rows[index] == nil {
+					data.Rows[index] = map[string]any{}
+				}
+				if data.Rows[index]["baby_id"] == nil {
+					data.Rows[index]["baby_id"] = legacyBabyID
+				}
+			}
+			payload.Tables[table] = data
+		}
 	}
 
 	// Validate every supplied table before changing the database so malformed
@@ -256,6 +313,35 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 		"message": "备份已恢复",
 		"counts":  counts,
 	})
+}
+
+var babyScopedBackupTables = []string{
+	"records",
+	"weight_logs",
+	"vaccine_records",
+	"vaccine_plan_overrides",
+	"vaccine_plan_deleted",
+	"vaccine_custom_plans",
+	"health_followup_records",
+	"health_followup_overrides",
+	"countdown_events",
+}
+
+func backupVersionNumber(value any) (int, error) {
+	switch version := value.(type) {
+	case json.Number:
+		parsed, err := version.Int64()
+		return int(parsed), err
+	case float64:
+		return int(version), nil
+	case int:
+		return version, nil
+	case string:
+		parsed, err := strconv.Atoi(strings.TrimSpace(version))
+		return parsed, err
+	default:
+		return 0, fmt.Errorf("unsupported backup version type %T", value)
+	}
 }
 
 func (a *App) clearData(w http.ResponseWriter, r *http.Request) {

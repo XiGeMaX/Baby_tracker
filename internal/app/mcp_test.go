@@ -299,6 +299,32 @@ func TestMCPSDKInitializesListsToolsAndCreatesRecords(t *testing.T) {
 	}
 }
 
+func TestMCPListBabiesReturnsAllBabiesAndDefault(t *testing.T) {
+	application := newTestApp(t)
+	secondBabyID := insertTestBaby(t, application, "二宝")
+
+	_, output, err := application.mcpListBabies(context.Background(), nil, mcpEmptyInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(output.Babies) != 2 {
+		t.Fatalf("MCP babies = %d, want 2", len(output.Babies))
+	}
+	if output.DefaultBabyID != 1 {
+		t.Fatalf("MCP default baby = %d, want 1", output.DefaultBabyID)
+	}
+	foundSecond := false
+	for _, baby := range output.Babies {
+		if intValue(baby["id"]) == secondBabyID {
+			foundSecond = true
+			break
+		}
+	}
+	if !foundSecond {
+		t.Fatalf("MCP babies missing second baby %d: %+v", secondBabyID, output.Babies)
+	}
+}
+
 func TestMCPPermissionToolExposure(t *testing.T) {
 	tests := []struct {
 		name       string

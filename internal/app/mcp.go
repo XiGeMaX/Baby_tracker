@@ -23,7 +23,7 @@ const (
 	mcpDefaultListLimit       = 50
 	mcpMaxListLimit           = 200
 	mcpRecentDataDays         = 30
-	mcpToolVersion            = "1.9.0"
+	mcpToolVersion            = "2.0.0"
 	mcpListRecordsDescription = "列出指定日期或日期范围内的记录，按时间倒序分页返回"
 )
 
@@ -491,8 +491,13 @@ func (a *App) registerMCPTools(server *mcp.Server, permission mcpPermission) {
 	mcp.AddTool(server, mcpReadOnlyTool(
 		"baby_tracker_get_baby",
 		"读取宝宝资料",
-		"读取当前宝宝姓名、性别、出生日期、体重和早产标记。",
+		"读取宝宝姓名、性别、出生日期、体重和早产标记。省略 baby_id 时使用第一个宝宝。",
 	), a.mcpGetBaby)
+	mcp.AddTool(server, mcpReadOnlyTool(
+		"baby_tracker_list_babies",
+		"列出宝宝",
+		"列出全部宝宝及其 ID。其他宝宝相关工具可通过可选 baby_id 指定宝宝。",
+	), a.mcpListBabies)
 	mcp.AddTool(server, mcpReadOnlyTool(
 		"baby_tracker_list_quick_buttons",
 		"列出快捷按钮",
@@ -587,7 +592,8 @@ func mcpDestructiveTool(name, title, description string) *mcp.Tool {
 }
 
 type mcpSummaryInput struct {
-	Date string `json:"date,omitempty" jsonschema:"日期，格式 YYYY-MM-DD；省略时使用今天"`
+	BabyID int64  `json:"baby_id,omitempty" jsonschema:"宝宝 ID；省略时使用第一个宝宝"`
+	Date   string `json:"date,omitempty" jsonschema:"日期，格式 YYYY-MM-DD；省略时使用今天"`
 }
 
 type mcpSummaryOutput struct {
@@ -595,6 +601,10 @@ type mcpSummaryOutput struct {
 }
 
 func (a *App) mcpGetSummary(ctx context.Context, _ *mcp.CallToolRequest, input mcpSummaryInput) (*mcp.CallToolResult, mcpSummaryOutput, error) {
+	ctx, err := a.scopedContext(ctx, input.BabyID)
+	if err != nil {
+		return nil, mcpSummaryOutput{}, err
+	}
 	targetDate, err := normalizeMCPDate(input.Date)
 	if err != nil {
 		return nil, mcpSummaryOutput{}, err
@@ -610,15 +620,19 @@ func (a *App) mcpGetSummary(ctx context.Context, _ *mcp.CallToolRequest, input m
 	if permission != mcpPermissionFull {
 		start := mcpRecentStartDate() + " 00:00:00"
 		end := today().Format("2006-01-02") + " 23:59:59"
+		babyID, err := a.effectiveBabyID(ctx)
+		if err != nil {
+			return nil, mcpSummaryOutput{}, err
+		}
 		recent, err := a.queryMaps(ctx,
-			"SELECT * FROM records WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, id DESC LIMIT 5",
-			start, end)
+			"SELECT * FROM records WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, id DESC LIMIT 5",
+			babyID, start, end)
 		if err != nil {
 			return nil, mcpSummaryOutput{}, fmt.Errorf("加载最近记录失败: %w", err)
 		}
 		lastFeed, err := a.queryOne(ctx,
-			"SELECT * FROM records WHERE type = 'feed' AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, id DESC LIMIT 1",
-			start, end)
+			"SELECT * FROM records WHERE baby_id = ? AND type = 'feed' AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, id DESC LIMIT 1",
+			babyID, start, end)
 		if err != nil && !isNoRows(err) {
 			return nil, mcpSummaryOutput{}, fmt.Errorf("加载最近喂养失败: %w", err)
 		}
@@ -637,6 +651,7 @@ func (a *App) mcpGetSummary(ctx context.Context, _ *mcp.CallToolRequest, input m
 }
 
 type mcpListRecordsInput struct {
+	BabyID    int64  `json:"baby_id,omitempty" jsonschema:"宝宝 ID；省略时使用第一个宝宝"`
 	Date      string `json:"date,omitempty" jsonschema:"单日日期，格式 YYYY-MM-DD；省略时使用今天。与 start_date/end_date 二选一"`
 	StartDate string `json:"start_date,omitempty" jsonschema:"范围起始日期，格式 YYYY-MM-DD"`
 	EndDate   string `json:"end_date,omitempty" jsonschema:"范围结束日期，格式 YYYY-MM-DD"`
@@ -657,11 +672,18 @@ type mcpListRecordsOutput struct {
 }
 
 func (a *App) mcpListRecords(ctx context.Context, _ *mcp.CallToolRequest, input mcpListRecordsInput) (*mcp.CallToolResult, mcpListRecordsOutput, error) {
+	ctx, err := a.scopedContext(ctx, input.BabyID)
+	if err != nil {
+		return nil, mcpListRecordsOutput{}, err
+	}
+	babyID, err := a.effectiveBabyID(ctx)
+	if err != nil {
+		return nil, mcpListRecordsOutput{}, err
+	}
 	startDate := strings.TrimSpace(input.StartDate)
 	endDate := strings.TrimSpace(input.EndDate)
 	singleDate := strings.TrimSpace(input.Date)
 	if startDate == "" && endDate == "" {
-		var err error
 		singleDate, err = normalizeMCPDate(singleDate)
 		if err != nil {
 			return nil, mcpListRecordsOutput{}, err
@@ -671,7 +693,6 @@ func (a *App) mcpListRecords(ctx context.Context, _ *mcp.CallToolRequest, input 
 		if singleDate != "" {
 			return nil, mcpListRecordsOutput{}, fmt.Errorf("date 不能与 start_date/end_date 同时使用")
 		}
-		var err error
 		startDate, err = normalizeMCPDate(startDate)
 		if err != nil {
 			return nil, mcpListRecordsOutput{}, err
@@ -707,8 +728,8 @@ func (a *App) mcpListRecords(ctx context.Context, _ *mcp.CallToolRequest, input 
 	}
 	start, _ := dayRange(startDate)
 	_, end := dayRange(endDate)
-	where := " WHERE timestamp >= ? AND timestamp <= ?"
-	args := []any{start, end}
+	where := " WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ?"
+	args := []any{babyID, start, end}
 	if recordType != "" {
 		where += " AND type = ?"
 		args = append(args, recordType)
@@ -739,12 +760,41 @@ func (a *App) mcpListRecords(ctx context.Context, _ *mcp.CallToolRequest, input 
 
 type mcpEmptyInput struct{}
 
+type mcpBabyInput struct {
+	BabyID int64 `json:"baby_id,omitempty" jsonschema:"宝宝 ID；省略时使用第一个宝宝"`
+}
+
 type mcpBabyOutput struct {
 	Baby map[string]any `json:"baby" jsonschema:"宝宝资料"`
 }
 
-func (a *App) mcpGetBaby(ctx context.Context, _ *mcp.CallToolRequest, _ mcpEmptyInput) (*mcp.CallToolResult, mcpBabyOutput, error) {
-	baby, err := a.queryOne(ctx, "SELECT * FROM babies ORDER BY id LIMIT 1")
+type mcpBabiesOutput struct {
+	Babies        []map[string]any `json:"babies" jsonschema:"宝宝列表"`
+	DefaultBabyID int64            `json:"default_baby_id" jsonschema:"未指定 baby_id 时使用的宝宝 ID"`
+}
+
+func (a *App) mcpListBabies(ctx context.Context, _ *mcp.CallToolRequest, _ mcpEmptyInput) (*mcp.CallToolResult, mcpBabiesOutput, error) {
+	babies, err := a.queryMaps(ctx, "SELECT * FROM babies ORDER BY id")
+	if err != nil {
+		return nil, mcpBabiesOutput{}, fmt.Errorf("加载宝宝列表失败: %w", err)
+	}
+	defaultID, err := a.firstBabyID(ctx)
+	if err != nil {
+		return nil, mcpBabiesOutput{}, fmt.Errorf("加载默认宝宝失败: %w", err)
+	}
+	return nil, mcpBabiesOutput{Babies: babies, DefaultBabyID: defaultID}, nil
+}
+
+func (a *App) mcpGetBaby(ctx context.Context, _ *mcp.CallToolRequest, input mcpBabyInput) (*mcp.CallToolResult, mcpBabyOutput, error) {
+	ctx, err := a.scopedContext(ctx, input.BabyID)
+	if err != nil {
+		return nil, mcpBabyOutput{}, err
+	}
+	babyID, err := a.effectiveBabyID(ctx)
+	if err != nil {
+		return nil, mcpBabyOutput{}, err
+	}
+	baby, err := a.queryOne(ctx, "SELECT * FROM babies WHERE id = ?", babyID)
 	if isNoRows(err) {
 		return nil, mcpBabyOutput{}, fmt.Errorf("尚未配置宝宝资料")
 	}
@@ -777,6 +827,7 @@ func (a *App) mcpListQuickButtons(ctx context.Context, _ *mcp.CallToolRequest, _
 }
 
 type mcpCreateRecordInput struct {
+	BabyID      int64    `json:"baby_id,omitempty" jsonschema:"宝宝 ID；省略时使用第一个宝宝"`
 	Type        string   `json:"type" jsonschema:"记录类型，必须是 feed、excrete、symptom 或 supplement"`
 	SubType     string   `json:"sub_type" jsonschema:"记录子类型，例如 formula、urine、stool、vomit、vitamin_d"`
 	Amount      *float64 `json:"amount,omitempty" jsonschema:"数量；奶量按 ml，辅食按 food_unit，其他记录按实际含义"`
@@ -790,12 +841,18 @@ type mcpCreateRecordInput struct {
 }
 
 type mcpRecordOutput struct {
-	Message string         `json:"message" jsonschema:"操作结果"`
-	Record  map[string]any `json:"record" jsonschema:"创建后的完整记录"`
+	Message         string         `json:"message" jsonschema:"操作结果"`
+	Record          map[string]any `json:"record" jsonschema:"创建后的完整记录"`
+	SyncedBabyIDs   []int64        `json:"synced_baby_ids,omitempty" jsonschema:"同时记录到其他宝宝的数据归属"`
+	SyncedRecordIDs []int64        `json:"synced_record_ids,omitempty" jsonschema:"同时创建的其他宝宝记录 ID"`
 }
 
 func (a *App) mcpCreateRecord(ctx context.Context, _ *mcp.CallToolRequest, input mcpCreateRecordInput) (*mcp.CallToolResult, mcpRecordOutput, error) {
 	if _, err := a.requireMCPPermission(ctx, mcpPermissionAdvanced); err != nil {
+		return nil, mcpRecordOutput{}, err
+	}
+	sourceBabyID, err := a.resolveExplicitBabyID(ctx, input.BabyID)
+	if err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
 	recordType := strings.TrimSpace(input.Type)
@@ -813,36 +870,48 @@ func (a *App) mcpCreateRecord(ctx context.Context, _ *mcp.CallToolRequest, input
 	if _, err := a.validateMCPTimestampAccess(ctx, timestamp); err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
-	result, err := a.db.ExecContext(ctx,
-		`INSERT INTO records
-		 (baby_id, user_id, type, sub_type, amount, duration, color, consistency, temperature, note, timestamp, food_unit)
-		 VALUES (1, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		recordType, subType, nullableFloatPointer(input.Amount), nullableIntPointer(input.Duration),
-		strings.TrimSpace(input.Color), strings.TrimSpace(input.Consistency), nullableFloatPointer(input.Temperature),
-		strings.TrimSpace(input.Note), timestamp, strings.TrimSpace(input.FoodUnit),
-	)
+	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(ctx, sourceBabyID, recordCreateValues{
+		Type:        recordType,
+		SubType:     subType,
+		Amount:      nullableFloatPointer(input.Amount),
+		Duration:    nullableIntPointer(input.Duration),
+		Color:       strings.TrimSpace(input.Color),
+		Consistency: strings.TrimSpace(input.Consistency),
+		Temperature: nullableFloatPointer(input.Temperature),
+		Note:        strings.TrimSpace(input.Note),
+		Timestamp:   timestamp,
+		FoodUnit:    strings.TrimSpace(input.FoodUnit),
+	})
 	if err != nil {
 		return nil, mcpRecordOutput{}, fmt.Errorf("创建记录失败: %w", err)
 	}
-	recordID, _ := result.LastInsertId()
-	record, err := a.queryOne(ctx, "SELECT * FROM records WHERE id = ?", recordID)
+	recordCtx := withBabyID(ctx, sourceBabyID)
+	record, err := a.queryOne(recordCtx, "SELECT * FROM records WHERE id = ? AND baby_id = ?", recordID, sourceBabyID)
 	if err != nil {
 		return nil, mcpRecordOutput{}, fmt.Errorf("记录已创建但加载详情失败: %w", err)
 	}
 	a.addLog(ctx, mcpServiceActor(), "MCP创建记录", "record", recordID,
 		fmt.Sprintf("%s/%s @ %s", recordType, subType, timestamp))
-	return nil, mcpRecordOutput{Message: "记录已创建", Record: record}, nil
+	return nil, mcpRecordOutput{
+		Message:         "记录已创建",
+		Record:          record,
+		SyncedBabyIDs:   syncedBabyIDs,
+		SyncedRecordIDs: syncedRecordIDs,
+	}, nil
 }
 
 type mcpPressQuickButtonInput struct {
+	BabyID    int64  `json:"baby_id,omitempty" jsonschema:"宝宝 ID；省略时使用第一个宝宝"`
 	ButtonID  int64  `json:"button_id" jsonschema:"已启用的快捷按钮 ID"`
 	Timestamp string `json:"timestamp,omitempty" jsonschema:"本地时间，格式 YYYY-MM-DD HH:MM:SS；省略时使用当前时间"`
 }
 
 type mcpQuickButtonRecordOutput struct {
-	Message string         `json:"message" jsonschema:"操作结果"`
-	Button  map[string]any `json:"button" jsonschema:"使用的快捷按钮"`
-	Record  map[string]any `json:"record" jsonschema:"创建后的完整记录"`
+	Message         string         `json:"message" jsonschema:"操作结果"`
+	Button          map[string]any `json:"button" jsonschema:"使用的快捷按钮"`
+	Record          map[string]any `json:"record" jsonschema:"创建后的完整记录"`
+	SyncedBabyIDs   []int64        `json:"synced_baby_ids,omitempty" jsonschema:"同时记录到其他宝宝的数据归属"`
+	SyncedRecordIDs []int64        `json:"synced_record_ids,omitempty" jsonschema:"同时创建的其他宝宝记录 ID"`
 }
 
 func (a *App) mcpPressQuickButton(ctx context.Context, _ *mcp.CallToolRequest, input mcpPressQuickButtonInput) (*mcp.CallToolResult, mcpQuickButtonRecordOutput, error) {
@@ -851,6 +920,10 @@ func (a *App) mcpPressQuickButton(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	if input.ButtonID <= 0 {
 		return nil, mcpQuickButtonRecordOutput{}, fmt.Errorf("button_id 必须是正整数")
+	}
+	sourceBabyID, err := a.resolveExplicitBabyID(ctx, input.BabyID)
+	if err != nil {
+		return nil, mcpQuickButtonRecordOutput{}, err
 	}
 	button, err := a.queryOne(ctx,
 		"SELECT * FROM quick_buttons WHERE id = ? AND is_active = 1", input.ButtonID)
@@ -867,17 +940,18 @@ func (a *App) mcpPressQuickButton(ctx context.Context, _ *mcp.CallToolRequest, i
 	if _, err := a.validateMCPTimestampAccess(ctx, timestamp); err != nil {
 		return nil, mcpQuickButtonRecordOutput{}, err
 	}
-	result, err := a.db.ExecContext(ctx,
-		`INSERT INTO records (baby_id, user_id, type, sub_type, amount, timestamp, food_unit)
-		 VALUES (1, NULL, ?, ?, ?, ?, ?)`,
-		stringValue(button["type"]), stringValue(button["sub_type"]),
-		nullableNumber(button["amount"]), timestamp, stringValue(button["food_unit"]),
-	)
+	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(ctx, sourceBabyID, recordCreateValues{
+		Type:      stringValue(button["type"]),
+		SubType:   stringValue(button["sub_type"]),
+		Amount:    nullableNumber(button["amount"]),
+		Timestamp: timestamp,
+		FoodUnit:  stringValue(button["food_unit"]),
+	})
 	if err != nil {
 		return nil, mcpQuickButtonRecordOutput{}, fmt.Errorf("快捷记录失败: %w", err)
 	}
-	recordID, _ := result.LastInsertId()
-	record, err := a.queryOne(ctx, "SELECT * FROM records WHERE id = ?", recordID)
+	record, err := a.queryOne(ctx,
+		"SELECT * FROM records WHERE id = ? AND baby_id = ?", recordID, sourceBabyID)
 	if err != nil {
 		return nil, mcpQuickButtonRecordOutput{}, fmt.Errorf("记录已创建但加载详情失败: %w", err)
 	}
@@ -885,9 +959,11 @@ func (a *App) mcpPressQuickButton(ctx context.Context, _ *mcp.CallToolRequest, i
 	a.addLog(ctx, mcpServiceActor(), "MCP快捷记录", "record", recordID,
 		fmt.Sprintf("%s @ %s", label, timestamp))
 	return nil, mcpQuickButtonRecordOutput{
-		Message: "快捷记录已创建",
-		Button:  button,
-		Record:  record,
+		Message:         "快捷记录已创建",
+		Button:          button,
+		Record:          record,
+		SyncedBabyIDs:   syncedBabyIDs,
+		SyncedRecordIDs: syncedRecordIDs,
 	}, nil
 }
 

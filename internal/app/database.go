@@ -83,53 +83,54 @@ CREATE TABLE IF NOT EXISTS weight_logs (
 );
 CREATE TABLE IF NOT EXISTS vaccine_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    baby_id INTEGER NOT NULL DEFAULT 1,
     vaccine_name TEXT NOT NULL,
     dose_index INTEGER NOT NULL,
     vaccinated_date TEXT NOT NULL,
     note TEXT DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    UNIQUE(vaccine_name, dose_index)
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS vaccine_plan_overrides (
+    baby_id INTEGER NOT NULL DEFAULT 1,
     vaccine_name TEXT NOT NULL,
     dose_index INTEGER NOT NULL,
-    custom_due_date TEXT NOT NULL,
-    UNIQUE(vaccine_name, dose_index)
+    custom_due_date TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS vaccine_plan_deleted (
+    baby_id INTEGER NOT NULL DEFAULT 1,
     vaccine_name TEXT NOT NULL,
-    dose_index INTEGER NOT NULL,
-    UNIQUE(vaccine_name, dose_index)
+    dose_index INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS vaccine_custom_plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    baby_id INTEGER NOT NULL DEFAULT 1,
     vaccine_name TEXT NOT NULL,
     dose_index INTEGER NOT NULL,
     due_date TEXT NOT NULL,
     note TEXT DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-    UNIQUE(vaccine_name, dose_index)
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS health_followup_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    label TEXT NOT NULL UNIQUE,
+    baby_id INTEGER NOT NULL DEFAULT 1,
+    label TEXT NOT NULL,
     completed_date TEXT NOT NULL,
     note TEXT DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS health_followup_overrides (
+    baby_id INTEGER NOT NULL DEFAULT 1,
     label TEXT NOT NULL,
-    custom_due_date TEXT NOT NULL,
-    UNIQUE(label)
+    custom_due_date TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS countdown_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    baby_id INTEGER NOT NULL DEFAULT 1,
     title TEXT NOT NULL,
     target_date TEXT NOT NULL,
     note TEXT DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
-CREATE INDEX IF NOT EXISTS idx_records_baby_id ON records(baby_id);
 CREATE INDEX IF NOT EXISTS idx_records_type ON records(type);
 CREATE INDEX IF NOT EXISTS idx_records_timestamp ON records(timestamp);
 CREATE INDEX IF NOT EXISTS idx_records_user_id ON records(user_id);
@@ -177,35 +178,13 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 		{"records", "food_unit", "TEXT DEFAULT ''"},
 		{"quick_buttons", "food_unit", "TEXT DEFAULT ''"},
 		{"weight_logs", "height", "REAL"},
+		{"records", "baby_id", "INTEGER NOT NULL DEFAULT 1"},
+		{"weight_logs", "baby_id", "INTEGER NOT NULL DEFAULT 1"},
 	} {
 		if err := ensureColumn(ctx, a.db, migration.table, migration.column, migration.def); err != nil {
 			return err
 		}
 	}
-	if err := ensureGrowthLogSchema(ctx, a.db); err != nil {
-		return err
-	}
-	if err := a.rewriteLegacyCheckTables(ctx); err != nil {
-		return err
-	}
-
-	defaultSettings := map[string]string{
-		"custom_daily_target":   "",
-		"feeds_per_day":         "8",
-		"mcp_enabled":           "0",
-		"mcp_permission_level":  "basic",
-		"reminder_interval_min": "180",
-	}
-	for key, value := range defaultSettings {
-		if _, err := a.db.ExecContext(ctx, "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", key, value); err != nil {
-			return fmt.Errorf("insert setting %s: %w", key, err)
-		}
-	}
-	coeffs := `{"day0":60,"day1":60,"day2_3":80,"day4_7":100,"day8_14":120,"day15_28":135,"month1_3":150,"month4_6":150,"month4_6_cap":900,"month6_12_base":800,"month6_12_decay":30,"month6_12_min":600,"year1_plus":500}`
-	if _, err := a.db.ExecContext(ctx, "INSERT OR IGNORE INTO settings (key, value) VALUES ('milk_coefficients', ?)", coeffs); err != nil {
-		return fmt.Errorf("insert milk coefficients: %w", err)
-	}
-
 	var babyCount int
 	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM babies").Scan(&babyCount); err != nil {
 		return fmt.Errorf("count babies: %w", err)
@@ -218,6 +197,39 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 		if err != nil {
 			return fmt.Errorf("insert default baby: %w", err)
 		}
+	}
+	if err := ensureBabyScopedSchemas(ctx, a.db); err != nil {
+		return err
+	}
+	if err := ensureGrowthLogSchema(ctx, a.db); err != nil {
+		return err
+	}
+	if err := a.rewriteLegacyCheckTables(ctx); err != nil {
+		return err
+	}
+	if err := normalizeLegacyBabyOwnership(ctx, a.db); err != nil {
+		return err
+	}
+	if err := ensureBabyScopedIndexes(ctx, a.db); err != nil {
+		return err
+	}
+
+	defaultSettings := map[string]string{
+		"custom_daily_target":   "",
+		"feeds_per_day":         "8",
+		"mcp_enabled":           "0",
+		"mcp_permission_level":  "basic",
+		"reminder_interval_min": "180",
+		"show_lunar":            "0",
+	}
+	for key, value := range defaultSettings {
+		if _, err := a.db.ExecContext(ctx, "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", key, value); err != nil {
+			return fmt.Errorf("insert setting %s: %w", key, err)
+		}
+	}
+	coeffs := `{"day0":60,"day1":60,"day2_3":80,"day4_7":100,"day8_14":120,"day15_28":135,"month1_3":150,"month4_6":150,"month4_6_cap":900,"month6_12_base":800,"month6_12_decay":30,"month6_12_min":600,"year1_plus":500}`
+	if _, err := a.db.ExecContext(ctx, "INSERT OR IGNORE INTO settings (key, value) VALUES ('milk_coefficients', ?)", coeffs); err != nil {
+		return fmt.Errorf("insert milk coefficients: %w", err)
 	}
 
 	var buttonCount int
@@ -381,6 +393,327 @@ func ensureGrowthLogSchema(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx,
 		"CREATE INDEX IF NOT EXISTS idx_weight_logs_recorded_date ON weight_logs(recorded_date, id)"); err != nil {
 		return fmt.Errorf("index growth logs: %w", err)
+	}
+	return nil
+}
+
+func ensureBabyScopedSchemas(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin baby scope migration: %w", err)
+	}
+	defer tx.Rollback()
+
+	for _, table := range []string{
+		"vaccine_records",
+		"vaccine_plan_overrides",
+		"vaccine_plan_deleted",
+		"vaccine_custom_plans",
+		"health_followup_records",
+		"health_followup_overrides",
+		"countdown_events",
+	} {
+		needsRebuild, err := babyScopedTableNeedsRebuild(ctx, tx, table)
+		if err != nil {
+			return err
+		}
+		if !needsRebuild {
+			continue
+		}
+		if err := rebuildBabyScopedTable(ctx, tx, table); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit baby scope migration: %w", err)
+	}
+	return nil
+}
+
+func babyScopedTableNeedsRebuild(ctx context.Context, tx *sql.Tx, table string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return false, fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	defer rows.Close()
+	hasBabyID := false
+	for rows.Next() {
+		var (
+			cid                 int
+			name, columnType    string
+			notNull, primaryKey int
+			defaultValue        any
+		)
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, fmt.Errorf("scan %s columns: %w", table, err)
+		}
+		if name == "baby_id" {
+			hasBabyID = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate %s columns: %w", table, err)
+	}
+	if !hasBabyID {
+		return true, nil
+	}
+	return hasLegacyGlobalUniqueConstraint(ctx, tx, table)
+}
+
+func hasLegacyGlobalUniqueConstraint(ctx context.Context, tx *sql.Tx, table string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, "PRAGMA index_list("+table+")")
+	if err != nil {
+		return false, fmt.Errorf("inspect %s indexes: %w", table, err)
+	}
+	defer rows.Close()
+
+	indexNames := make([]string, 0)
+	for rows.Next() {
+		var (
+			sequence int
+			name     string
+			unique   int
+			origin   string
+			partial  int
+		)
+		if err := rows.Scan(&sequence, &name, &unique, &origin, &partial); err != nil {
+			return false, fmt.Errorf("scan %s indexes: %w", table, err)
+		}
+		if unique == 1 && origin != "pk" {
+			indexNames = append(indexNames, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate %s indexes: %w", table, err)
+	}
+
+	for _, indexName := range indexNames {
+		indexRows, err := tx.QueryContext(ctx, "PRAGMA index_info("+indexName+")")
+		if err != nil {
+			return false, fmt.Errorf("inspect %s index %s: %w", table, indexName, err)
+		}
+		columns := make([]string, 0, 3)
+		for indexRows.Next() {
+			var (
+				sequence int
+				cid      int
+				name     string
+			)
+			if err := indexRows.Scan(&sequence, &cid, &name); err != nil {
+				indexRows.Close()
+				return false, fmt.Errorf("scan %s index %s: %w", table, indexName, err)
+			}
+			columns = append(columns, name)
+		}
+		if err := indexRows.Close(); err != nil {
+			return false, fmt.Errorf("close %s index %s: %w", table, indexName, err)
+		}
+		if err := indexRows.Err(); err != nil {
+			return false, fmt.Errorf("iterate %s index %s: %w", table, indexName, err)
+		}
+		if len(columns) == 0 || columns[0] != "baby_id" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func rebuildBabyScopedTable(ctx context.Context, tx *sql.Tx, table string) error {
+	legacyTable := "_baby_scope_legacy_" + table
+	if _, err := tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+legacyTable); err != nil {
+		return fmt.Errorf("clear %s migration table: %w", table, err)
+	}
+	if _, err := tx.ExecContext(ctx, "ALTER TABLE "+table+" RENAME TO "+legacyTable); err != nil {
+		return fmt.Errorf("rename %s for migration: %w", table, err)
+	}
+
+	hasBabyID, err := tableHasColumn(ctx, tx, legacyTable, "baby_id")
+	if err != nil {
+		return err
+	}
+	babyExpression := "1"
+	if hasBabyID {
+		babyExpression = "COALESCE(baby_id, 1)"
+	}
+
+	createSQL, copySQL, err := babyScopedTableMigrationSQL(table, legacyTable, babyExpression)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, createSQL); err != nil {
+		return fmt.Errorf("create baby-scoped %s table: %w", table, err)
+	}
+	if _, err := tx.ExecContext(ctx, copySQL); err != nil {
+		return fmt.Errorf("copy baby-scoped %s data: %w", table, err)
+	}
+	if _, err := tx.ExecContext(ctx, "DROP TABLE "+legacyTable); err != nil {
+		return fmt.Errorf("drop legacy %s table: %w", table, err)
+	}
+	return nil
+}
+
+func tableHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return false, fmt.Errorf("inspect %s columns: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid                 int
+			name, columnType    string
+			notNull, primaryKey int
+			defaultValue        any
+		)
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, fmt.Errorf("scan %s columns: %w", table, err)
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate %s columns: %w", table, err)
+	}
+	return false, nil
+}
+
+func babyScopedTableMigrationSQL(table, legacyTable, babyExpression string) (string, string, error) {
+	switch table {
+	case "vaccine_records":
+		return `CREATE TABLE vaccine_records (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				baby_id INTEGER NOT NULL DEFAULT 1,
+				vaccine_name TEXT NOT NULL,
+				dose_index INTEGER NOT NULL,
+				vaccinated_date TEXT NOT NULL,
+				note TEXT DEFAULT '',
+				created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+			)`,
+			`INSERT INTO vaccine_records
+				(id, baby_id, vaccine_name, dose_index, vaccinated_date, note, created_at)
+				SELECT id, ` + babyExpression + `, vaccine_name, dose_index, vaccinated_date, note, created_at
+				FROM ` + legacyTable, nil
+	case "vaccine_plan_overrides":
+		return `CREATE TABLE vaccine_plan_overrides (
+				baby_id INTEGER NOT NULL DEFAULT 1,
+				vaccine_name TEXT NOT NULL,
+				dose_index INTEGER NOT NULL,
+				custom_due_date TEXT NOT NULL
+			)`,
+			`INSERT INTO vaccine_plan_overrides
+				(baby_id, vaccine_name, dose_index, custom_due_date)
+				SELECT ` + babyExpression + `, vaccine_name, dose_index, custom_due_date
+				FROM ` + legacyTable, nil
+	case "vaccine_plan_deleted":
+		return `CREATE TABLE vaccine_plan_deleted (
+				baby_id INTEGER NOT NULL DEFAULT 1,
+				vaccine_name TEXT NOT NULL,
+				dose_index INTEGER NOT NULL
+			)`,
+			`INSERT INTO vaccine_plan_deleted
+				(baby_id, vaccine_name, dose_index)
+				SELECT ` + babyExpression + `, vaccine_name, dose_index
+				FROM ` + legacyTable, nil
+	case "vaccine_custom_plans":
+		return `CREATE TABLE vaccine_custom_plans (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				baby_id INTEGER NOT NULL DEFAULT 1,
+				vaccine_name TEXT NOT NULL,
+				dose_index INTEGER NOT NULL,
+				due_date TEXT NOT NULL,
+				note TEXT DEFAULT '',
+				created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+			)`,
+			`INSERT INTO vaccine_custom_plans
+				(id, baby_id, vaccine_name, dose_index, due_date, note, created_at)
+				SELECT id, ` + babyExpression + `, vaccine_name, dose_index, due_date, note, created_at
+				FROM ` + legacyTable, nil
+	case "health_followup_records":
+		return `CREATE TABLE health_followup_records (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				baby_id INTEGER NOT NULL DEFAULT 1,
+				label TEXT NOT NULL,
+				completed_date TEXT NOT NULL,
+				note TEXT DEFAULT '',
+				created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+			)`,
+			`INSERT INTO health_followup_records
+				(id, baby_id, label, completed_date, note, created_at)
+				SELECT id, ` + babyExpression + `, label, completed_date, note, created_at
+				FROM ` + legacyTable, nil
+	case "health_followup_overrides":
+		return `CREATE TABLE health_followup_overrides (
+				baby_id INTEGER NOT NULL DEFAULT 1,
+				label TEXT NOT NULL,
+				custom_due_date TEXT NOT NULL
+			)`,
+			`INSERT INTO health_followup_overrides
+				(baby_id, label, custom_due_date)
+				SELECT ` + babyExpression + `, label, custom_due_date
+				FROM ` + legacyTable, nil
+	case "countdown_events":
+		return `CREATE TABLE countdown_events (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				baby_id INTEGER NOT NULL DEFAULT 1,
+				title TEXT NOT NULL,
+				target_date TEXT NOT NULL,
+				note TEXT DEFAULT '',
+				created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+			)`,
+			`INSERT INTO countdown_events
+				(id, baby_id, title, target_date, note, created_at)
+				SELECT id, ` + babyExpression + `, title, target_date, note, created_at
+				FROM ` + legacyTable, nil
+	default:
+		return "", "", fmt.Errorf("unsupported baby-scope migration table %q", table)
+	}
+}
+
+func ensureBabyScopedIndexes(ctx context.Context, db *sql.DB) error {
+	for _, statement := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_records_baby_id
+			ON records(baby_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_records_baby_timestamp
+			ON records(baby_id, timestamp)`,
+		`CREATE INDEX IF NOT EXISTS idx_weight_logs_baby_date
+			ON weight_logs(baby_id, recorded_date, id)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_vaccine_records_baby_dose
+			ON vaccine_records(baby_id, vaccine_name, dose_index)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_vaccine_overrides_baby_dose
+			ON vaccine_plan_overrides(baby_id, vaccine_name, dose_index)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_vaccine_deleted_baby_dose
+			ON vaccine_plan_deleted(baby_id, vaccine_name, dose_index)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_vaccine_custom_baby_dose
+			ON vaccine_custom_plans(baby_id, vaccine_name, dose_index)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_health_records_baby_label
+			ON health_followup_records(baby_id, label)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS uq_health_overrides_baby_label
+			ON health_followup_overrides(baby_id, label)`,
+		`CREATE INDEX IF NOT EXISTS idx_countdown_events_baby_date
+			ON countdown_events(baby_id, target_date, id)`,
+	} {
+		if _, err := db.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("create baby-scoped index: %w", err)
+		}
+	}
+	return nil
+}
+
+func normalizeLegacyBabyOwnership(ctx context.Context, db *sql.DB) error {
+	var firstBabyID int64
+	if err := db.QueryRowContext(ctx, "SELECT id FROM babies ORDER BY id LIMIT 1").Scan(&firstBabyID); err != nil {
+		return fmt.Errorf("find default baby for legacy ownership: %w", err)
+	}
+	for _, table := range babyScopedBackupTables {
+		statement := fmt.Sprintf(`
+			UPDATE %s
+			SET baby_id = ?
+			WHERE baby_id IS NULL
+			   OR NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = %s.baby_id)`, table, table)
+		if _, err := db.ExecContext(ctx, statement, firstBabyID); err != nil {
+			return fmt.Errorf("normalize %s baby ownership: %w", table, err)
+		}
 	}
 	return nil
 }

@@ -21,6 +21,7 @@
     const nativeInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
     const refreshQueue = new Set();
     let refreshScheduled = false;
+    let lunarFormatter = null;
 
     function nextId(prefix) {
         idCounter += 1;
@@ -235,6 +236,7 @@
             refreshQueue.clear();
             controls.forEach(item => {
                 if (item.dataset.uiEnhanced === 'select') syncSelect(item);
+                if (item.dataset.uiEnhanced === 'multiple') syncMultiSelect(item);
                 if (item.dataset.uiEnhanced === 'date') syncDate(item);
                 if (item.dataset.uiEnhanced === 'time') syncTime(item);
                 if (item.dataset.uiEnhanced === 'file') syncFile(item);
@@ -350,7 +352,11 @@
 
     function enhanceSelect(select) {
         if (!(select instanceof HTMLSelectElement) || select.dataset.uiEnhanced) return;
-        if (select.matches('.range-native, [multiple], [hidden]') || Number(select.size) > 1) return;
+        if (select.matches('.range-native, [hidden]')) return;
+        if (select.multiple || Number(select.size) > 1) {
+            enhanceMultiSelect(select);
+            return;
+        }
         if (!select.isConnected) return;
 
         const labels = associatedLabels(select);
@@ -387,6 +393,185 @@
         syncSelect(select);
     }
 
+    function selectedOptions(select) {
+        return Array.from(select.options).filter(option => option.selected && !option.disabled);
+    }
+
+    function syncMultiSelect(select) {
+        const wrapper = select.closest('.ui-control');
+        if (!wrapper) return;
+        const trigger = wrapper.querySelector('.ui-multi-trigger');
+        const value = wrapper.querySelector('.ui-control-value');
+        if (!trigger || !value) return;
+        const labels = selectedOptions(select)
+            .map(option => option.textContent.trim())
+            .filter(Boolean);
+        value.textContent = labels.length > 2
+            ? `${labels.slice(0, 2).join('、')} +${labels.length - 2}`
+            : labels.join('、') || select.getAttribute('data-placeholder') || '请选择';
+        value.classList.toggle('is-placeholder', labels.length === 0);
+        trigger.disabled = select.disabled;
+        wrapper.classList.toggle('is-disabled', select.disabled);
+        trigger.setAttribute('aria-expanded', String(activeTrigger === trigger && !popover.hidden));
+    }
+
+    function emitMultiSelectChange(select) {
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        syncMultiSelect(select);
+    }
+
+    function paintMultiOption(item, option) {
+        const selected = Boolean(option.selected && !option.disabled);
+        item.setAttribute('aria-selected', String(selected));
+        const check = item.querySelector('.ui-multi-select-check');
+        check.replaceChildren();
+        if (selected) check.appendChild(icon('check'));
+    }
+
+    function buildMultiSelectMenu(select) {
+        const menu = document.createElement('div');
+        menu.className = 'ui-multi-select-list';
+        menu.setAttribute('role', 'listbox');
+        menu.setAttribute('aria-multiselectable', 'true');
+        menu.setAttribute('aria-label', controlLabel(select, '多选项'));
+
+        Array.from(select.options).forEach((option, index) => {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'ui-multi-select-option';
+            item.setAttribute('role', 'option');
+            item.disabled = option.disabled;
+            item.dataset.optionIndex = String(index);
+
+            const check = document.createElement('span');
+            check.className = 'ui-multi-select-check';
+            check.setAttribute('aria-hidden', 'true');
+            const label = document.createElement('span');
+            label.className = 'ui-multi-select-label';
+            label.textContent = option.textContent.trim();
+            item.append(check, label);
+            paintMultiOption(item, option);
+
+            item.addEventListener('click', () => {
+                option.selected = !option.selected;
+                paintMultiOption(item, option);
+                refreshIcons(menu);
+                emitMultiSelectChange(select);
+            });
+            menu.appendChild(item);
+        });
+
+        menu.addEventListener('keydown', event => {
+            const items = Array.from(menu.querySelectorAll('.ui-multi-select-option:not(:disabled)'));
+            const current = items.indexOf(document.activeElement);
+            if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                items[Math.min(items.length - 1, current + 1)]?.focus();
+            } else if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                items[Math.max(0, current <= 0 ? 0 : current - 1)]?.focus();
+            } else if (event.key === 'Home') {
+                event.preventDefault();
+                items[0]?.focus();
+            } else if (event.key === 'End') {
+                event.preventDefault();
+                items[items.length - 1]?.focus();
+            } else if (event.key === ' ' || event.key === 'Enter') {
+                if (!document.activeElement?.matches('.ui-multi-select-option')) return;
+                event.preventDefault();
+                document.activeElement.click();
+            } else if (event.key === 'Tab') {
+                closePopover();
+            }
+        });
+        return menu;
+    }
+
+    function openMultiSelect(select, trigger) {
+        const menu = buildMultiSelectMenu(select);
+        const first = menu.querySelector('.ui-multi-select-option:not(:disabled)');
+        const selected = menu.querySelector('[aria-selected="true"]:not(:disabled)');
+        const fragment = document.createDocumentFragment();
+        const title = document.createElement('div');
+        title.className = 'ui-popover-title';
+        title.textContent = controlLabel(select, '选择');
+        const footer = document.createElement('div');
+        footer.className = 'ui-multi-select-footer';
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.className = 'ui-calendar-action';
+        clear.textContent = '清空';
+        clear.addEventListener('click', () => {
+            Array.from(select.options).forEach(option => {
+                if (!option.disabled) option.selected = false;
+            });
+            menu.querySelectorAll('.ui-multi-select-option').forEach(item => {
+                paintMultiOption(item, select.options[Number(item.dataset.optionIndex)]);
+            });
+            refreshIcons(menu);
+            emitMultiSelectChange(select);
+        });
+        const done = document.createElement('button');
+        done.type = 'button';
+        done.className = 'ui-calendar-action';
+        done.textContent = '完成';
+        done.addEventListener('click', () => closePopover({ restoreFocus: true }));
+        footer.append(clear, done);
+        fragment.append(title, menu, footer);
+        openPopover(trigger, select, fragment, {
+            minimumWidth: Math.max(208, trigger.getBoundingClientRect().width),
+            role: 'dialog',
+            focusTarget: selected || first,
+        });
+        requestAnimationFrame(() => {
+            if (popover.hidden || activeTrigger !== trigger) return;
+            (menu.querySelector('[aria-selected="true"]:not(:disabled)') || first)
+                ?.scrollIntoView({ block: 'nearest' });
+        });
+    }
+
+    function enhanceMultiSelect(select) {
+        if (!(select instanceof HTMLSelectElement) || select.dataset.uiEnhanced) return;
+        if (!select.multiple || !select.classList.contains('input-field') || !select.isConnected) return;
+
+        const labels = associatedLabels(select);
+        const wrapper = document.createElement('div');
+        wrapper.className = 'ui-control ui-multi-select';
+        moveClasses(select, wrapper);
+        wrapper.dataset.uiControl = 'multi-select';
+
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'ui-multi-trigger ui-control-trigger';
+        trigger.id = select.id ? `${select.id}-trigger` : nextId('ui-multi-trigger');
+        trigger.setAttribute('aria-haspopup', 'listbox');
+        trigger.setAttribute('aria-expanded', 'false');
+        applyAccessibleName(trigger, select, '多选');
+
+        const value = document.createElement('span');
+        value.className = 'ui-control-value';
+        trigger.append(value, icon('chevron-down'));
+
+        select.dataset.uiEnhanced = 'multiple';
+        select.tabIndex = -1;
+        select.setAttribute('aria-hidden', 'true');
+        select.before(wrapper);
+        wrapper.append(select, trigger);
+        bindAssociatedLabels(select, trigger, labels);
+        trigger.addEventListener('click', () => {
+            if (activeTrigger === trigger && !popover.hidden) closePopover({ restoreFocus: true });
+            else openMultiSelect(select, trigger);
+        });
+        trigger.addEventListener('keydown', event => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault();
+                openMultiSelect(select, trigger);
+            }
+        });
+        syncMultiSelect(select);
+    }
+
     function pad(value) {
         return String(value).padStart(2, '0');
     }
@@ -409,6 +594,22 @@
             month: '2-digit',
             day: '2-digit',
         }).format(date);
+    }
+
+    function showLunarDates() {
+        return window.AppPreferences?.showLunar === true;
+    }
+
+    function lunarDay(value) {
+        const date = value instanceof Date ? value : parseDate(value);
+        if (!date) return '';
+        if (!lunarFormatter) {
+            lunarFormatter = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
+                month: 'short',
+                day: 'numeric',
+            });
+        }
+        return lunarFormatter.format(date);
     }
 
     function syncDate(input) {
@@ -539,7 +740,16 @@
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'ui-calendar-day';
-                button.textContent = String(day);
+                const dayNumber = document.createElement('span');
+                dayNumber.className = 'ui-calendar-day-number';
+                dayNumber.textContent = String(day);
+                button.appendChild(dayNumber);
+                if (showLunarDates()) {
+                    const lunar = document.createElement('span');
+                    lunar.className = 'ui-calendar-lunar';
+                    lunar.textContent = lunarDay(value);
+                    button.appendChild(lunar);
+                }
                 button.setAttribute('aria-label', formatDateDisplay(value));
                 button.setAttribute('aria-pressed', String(value === input.value));
                 button.classList.toggle('is-today', value === today);
@@ -1114,7 +1324,7 @@
                     if (node.nodeType === Node.ELEMENT_NODE) enhanceTree(node);
                     if (node.nodeType === Node.ELEMENT_NODE && node.matches?.('select[data-ui-enhanced="select"]')) queueRefresh(node);
                 });
-                const select = record.target.closest?.('select[data-ui-enhanced="select"]');
+                const select = record.target.closest?.('select[data-ui-enhanced="select"], select[data-ui-enhanced="multiple"]');
                 if (select) queueRefresh(select);
             } else if (record.type === 'attributes') {
                 const control = record.target;
@@ -1167,6 +1377,7 @@
         refresh: queueRefresh,
         setValue: setNativeValue,
         enhance: enhanceTree,
+        lunarDay,
     };
 
     if (document.readyState === 'loading') {

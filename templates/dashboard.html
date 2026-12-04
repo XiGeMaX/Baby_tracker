@@ -11,6 +11,15 @@
             <p class="page-subtitle page-meta text-text-muted text-sm mt-0.5 font-mono" id="today-date"></p>
         </div>
         <div class="page-actions flex items-center gap-2">
+            {% if current_user %}
+            <div class="baby-switcher is-loading" data-baby-switcher>
+                <span class="baby-switcher-mark" aria-hidden="true"><i data-lucide="baby"></i></span>
+                <label class="sr-only" for="dashboard-baby-switcher">切换当前婴儿</label>
+                <select id="dashboard-baby-switcher" class="input-field" aria-label="切换当前婴儿">
+                    <option value="">加载中</option>
+                </select>
+            </div>
+            {% endif %}
             {% if not current_user %}
             <a href="/login" class="btn-primary flex items-center gap-2 text-sm">
                 <i data-lucide="log-in" class="w-4 h-4"></i>

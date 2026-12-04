@@ -43,6 +43,13 @@ func (a *App) registerRoutes() {
 
 	a.mux.HandleFunc("GET /api/baby", a.getBaby)
 	a.mux.HandleFunc("PUT /api/baby", a.updateBaby)
+	a.mux.HandleFunc("GET /api/babies", a.getBabies)
+	a.mux.HandleFunc("POST /api/babies", a.createBaby)
+	a.mux.HandleFunc("PUT /api/babies/{id}", a.updateBabyByID)
+	a.mux.HandleFunc("DELETE /api/babies/{id}", a.deleteBaby)
+	a.mux.HandleFunc("POST /api/babies/{id}/activate", a.activateBaby)
+	a.mux.HandleFunc("GET /api/sync-settings", a.getSyncSettings)
+	a.mux.HandleFunc("PUT /api/sync-settings", a.updateSyncSettings)
 	a.mux.HandleFunc("GET /api/settings", a.getSettings)
 	a.mux.HandleFunc("PUT /api/settings", a.updateSettings)
 	a.mux.HandleFunc("GET /api/milk-estimate", a.getMilkEstimate)

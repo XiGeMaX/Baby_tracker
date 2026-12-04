@@ -9,13 +9,22 @@
             <h1 class="page-title">成长</h1>
             <p id="vaccine-age" class="page-subtitle page-meta"></p>
         </div>
-        <div id="growth-action-slot" class="growth-action-slot">
-            <div id="date-picker-wrap" data-growth-action="schedule" class="growth-action growth-date-picker is-active">
-                <input type="date" id="schedule-date-picker" class="input-field" aria-label="选择日程日期" onchange="onScheduleDatePick(this.value)">
+        <div class="growth-header-actions">
+            <div class="baby-switcher is-loading" data-baby-switcher>
+                <span class="baby-switcher-mark" aria-hidden="true"><i data-lucide="baby"></i></span>
+                <label class="sr-only" for="growth-baby-switcher">切换当前婴儿</label>
+                <select id="growth-baby-switcher" class="input-field" aria-label="切换当前婴儿">
+                    <option value="">加载中</option>
+                </select>
             </div>
-            <button type="button" id="vaccine-add-btn" data-growth-action="vaccine" onclick="showAddVaccineModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 自定义</button>
-            <button type="button" id="health-add-btn" data-growth-action="health" onclick="showAddHealthModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 自定义</button>
-            <button type="button" id="countdown-add-btn" data-growth-action="countdown" onclick="showCountdownModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 倒数日</button>
+            <div id="growth-action-slot" class="growth-action-slot">
+                <div id="date-picker-wrap" data-growth-action="schedule" class="growth-action growth-date-picker is-active">
+                    <input type="date" id="schedule-date-picker" class="input-field" aria-label="选择日程日期" onchange="onScheduleDatePick(this.value)">
+                </div>
+                <button type="button" id="vaccine-add-btn" data-growth-action="vaccine" onclick="showAddVaccineModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 自定义</button>
+                <button type="button" id="health-add-btn" data-growth-action="health" onclick="showAddHealthModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 自定义</button>
+                <button type="button" id="countdown-add-btn" data-growth-action="countdown" onclick="showCountdownModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 倒数日</button>
+            </div>
         </div>
     </header>
 

@@ -76,13 +76,19 @@ func (a *App) generateHAAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) haStatus(w http.ResponseWriter, r *http.Request) {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx := withBabyID(r.Context(), babyID)
 	targetDate := queryValue(r, "date", today().Format("2006-01-02"))
-	summary, err := a.todaySummaryData(r.Context(), targetDate, nil)
+	summary, err := a.todaySummaryData(ctx, targetDate, nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载今日概览失败")
 		return
 	}
-	lastFeed, err := a.latestFeed(r.Context())
+	lastFeed, err := a.latestFeed(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载喂养记录失败")
 		return
@@ -99,6 +105,7 @@ func (a *App) haStatus(w http.ResponseWriter, r *http.Request) {
 			"unit_of_measurement":     "ml",
 			"friendly_name":           "今日奶量",
 			"icon":                    "mdi:baby-bottle",
+			"baby_id":                 babyID,
 			"date":                    summary["date"],
 			"total_feed_ml":           summary["total_feed_ml"],
 			"consumed_ml":             summary["total_feed_ml"],
@@ -119,12 +126,17 @@ func (a *App) haStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) haFeedToday(w http.ResponseWriter, r *http.Request) {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	targetDate := queryValue(r, "date", today().Format("2006-01-02"))
 	start, end := dayRange(targetDate)
 	feeds, err := a.queryMaps(r.Context(),
 		`SELECT * FROM records
-		 WHERE timestamp >= ? AND timestamp <= ? AND type = 'feed'
-		 ORDER BY timestamp ASC, id ASC`, start, end)
+		 WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ? AND type = 'feed'
+		 ORDER BY timestamp ASC, id ASC`, babyID, start, end)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载喂养记录失败")
 		return
@@ -144,6 +156,7 @@ func (a *App) haFeedToday(w http.ResponseWriter, r *http.Request) {
 			"unit_of_measurement": "ml",
 			"friendly_name":       "今日喂养总量",
 			"icon":                "mdi:baby-bottle-outline",
+			"baby_id":             babyID,
 			"date":                targetDate,
 			"feed_count":          feedCount,
 			"feeds":               feeds,
@@ -152,7 +165,12 @@ func (a *App) haFeedToday(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) haLastFeed(w http.ResponseWriter, r *http.Request) {
-	feed, err := a.latestFeed(r.Context())
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	feed, err := a.latestFeed(withBabyID(r.Context(), babyID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载喂养记录失败")
 		return
@@ -163,6 +181,7 @@ func (a *App) haLastFeed(w http.ResponseWriter, r *http.Request) {
 			"attributes": map[string]any{
 				"friendly_name": "上次喂养",
 				"icon":          "mdi:baby-bottle",
+				"baby_id":       babyID,
 			},
 		})
 		return
@@ -172,6 +191,7 @@ func (a *App) haLastFeed(w http.ResponseWriter, r *http.Request) {
 		"attributes": map[string]any{
 			"friendly_name": "上次喂养",
 			"icon":          "mdi:baby-bottle",
+			"baby_id":       babyID,
 			"sub_type":      feed["sub_type"],
 			"amount_ml":     feed["amount"],
 			"duration_min":  feed["duration"],
@@ -181,12 +201,17 @@ func (a *App) haLastFeed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) haExcreteToday(w http.ResponseWriter, r *http.Request) {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	targetDate := queryValue(r, "date", today().Format("2006-01-02"))
 	start, end := dayRange(targetDate)
 	excretes, err := a.queryMaps(r.Context(),
 		`SELECT * FROM records
-		 WHERE timestamp >= ? AND timestamp <= ? AND type = 'excrete'
-		 ORDER BY timestamp ASC, id ASC`, start, end)
+		 WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ? AND type = 'excrete'
+		 ORDER BY timestamp ASC, id ASC`, babyID, start, end)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载排泄记录失败")
 		return
@@ -208,6 +233,7 @@ func (a *App) haExcreteToday(w http.ResponseWriter, r *http.Request) {
 		"attributes": map[string]any{
 			"friendly_name": "今日排泄",
 			"icon":          "mdi:diaper",
+			"baby_id":       babyID,
 			"date":          targetDate,
 			"urine_count":   urine,
 			"stool_count":   stool,
@@ -302,18 +328,26 @@ func (a *App) haButtonPress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "无管理员账户")
 		return
 	}
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	timestamp := nowTimestamp()
-	result, err := a.db.ExecContext(r.Context(),
-		`INSERT INTO records (baby_id, user_id, type, sub_type, amount, timestamp, note)
-		 VALUES (1, ?, ?, ?, ?, ?, '[HA]')`,
-		intValue(admin["id"]), stringValue(button["type"]), stringValue(button["sub_type"]),
-		nullableNumber(button["amount"]), timestamp,
+	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(
+		r.Context(), babyID, recordCreateValues{
+			UserID:    intValue(admin["id"]),
+			Type:      stringValue(button["type"]),
+			SubType:   stringValue(button["sub_type"]),
+			Amount:    nullableNumber(button["amount"]),
+			Timestamp: timestamp,
+			Note:      "[HA]",
+		},
 	)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "记录失败")
 		return
 	}
-	recordID, _ := result.LastInsertId()
 	a.addHALog(r.Context(), "HA快速记录", "record", recordID,
 		fmt.Sprintf("%s @ %s", stringValue(button["label"]), timestamp))
 	a.haMu.Lock()
@@ -328,14 +362,20 @@ func (a *App) haButtonPress(w http.ResponseWriter, r *http.Request) {
 		a.haMu.Unlock()
 	})
 	a.haMu.Unlock()
+	attributes := map[string]any{
+		"friendly_name": button["label"],
+		"icon":          "mdi:check-circle",
+		"baby_id":       babyID,
+		"last_pressed":  timestamp,
+		"record_id":     recordID,
+	}
+	if len(syncedBabyIDs) > 0 {
+		attributes["synced_baby_ids"] = syncedBabyIDs
+		attributes["synced_record_ids"] = syncedRecordIDs
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"state": "on",
-		"attributes": map[string]any{
-			"friendly_name": button["label"],
-			"icon":          "mdi:check-circle",
-			"last_pressed":  timestamp,
-			"record_id":     recordID,
-		},
+		"state":      "on",
+		"attributes": attributes,
 	})
 }
 

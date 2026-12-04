@@ -33,6 +33,17 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 				state.User = user
 			}
 		}
+		if isApproved(state.User) {
+			activeBabyID, err := a.resolveActiveBabyID(r.Context(), session.ActiveBabyID)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+				return
+			}
+			state.ActiveBabyID = activeBabyID
+			if hasSession && session.ActiveBabyID != activeBabyID {
+				a.setSession(w, sessionState{UserID: session.UserID, ActiveBabyID: activeBabyID})
+			}
+		}
 
 		if isPublicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)

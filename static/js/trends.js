@@ -44,6 +44,11 @@ function initTrends() {
 }
 
 document.addEventListener('DOMContentLoaded', initTrends);
+document.addEventListener('baby-tracker:baby-changed', () => {
+    if (!document.getElementById('trends-page')) return;
+    loadTrends();
+    loadGrowthHistory();
+});
 
 function setDefaultDates() {
     const today = getLocalDate();
@@ -303,10 +308,14 @@ function renderDatePopover(trigger, inputID, focusTarget) {
         const key = toDateKey(date);
         const selected = selectedDate && toDateKey(selectedDate) === key;
         const isToday = toDateKey(todayDate) === key;
+        const lunar = lunarDateLabel(key);
         cells.push(`
             <button type="button" class="ui-calendar-day ${selected ? 'is-selected' : ''} ${isToday ? 'is-today' : ''}"
-                data-calendar-date="${key}" aria-label="${year}年${month + 1}月${day}日"
-                aria-pressed="${String(Boolean(selected))}">${day}</button>
+                data-calendar-date="${key}" aria-label="${year}年${month + 1}月${day}日${lunar ? `，农历${lunar}` : ''}"
+                aria-pressed="${String(Boolean(selected))}">
+                <span class="ui-calendar-day-number">${day}</span>
+                ${lunar ? `<span class="ui-calendar-lunar">${esc(lunar)}</span>` : ''}
+            </button>
         `);
     }
     while (cells.length < 42) {
@@ -657,6 +666,11 @@ function toDateKey(date) {
     return `${year}-${month}-${day}`;
 }
 
+function lunarDateLabel(value) {
+    if (window.AppPreferences?.showLunar !== true) return '';
+    return window.ThemeControls?.lunarDay?.(value) || '';
+}
+
 document.addEventListener('click', event => {
     if (!_trendPopoverTrigger) return;
     const popover = document.getElementById('trend-popover');
@@ -866,7 +880,7 @@ function formatCount(value, digits = 0) {
 function readGrowthMode() {
     try {
         const stored = localStorage.getItem(GROWTH_MODE_STORAGE_KEY);
-        return ['weight', 'height', 'both'].includes(stored) ? stored : 'both';
+        return ['weight', 'height', 'both', 'none'].includes(stored) ? stored : 'both';
     } catch {
         return 'both';
     }
@@ -880,11 +894,7 @@ function toggleGrowthMetric(kind) {
     if (!['weight', 'height'].includes(kind)) return;
     const showWeight = kind === 'weight' ? !growthMetricVisible('weight') : growthMetricVisible('weight');
     const showHeight = kind === 'height' ? !growthMetricVisible('height') : growthMetricVisible('height');
-    if (!showWeight && !showHeight) {
-        showToast('至少显示一条成长曲线');
-        return;
-    }
-    growthMode = showWeight && showHeight ? 'both' : showWeight ? 'weight' : 'height';
+    growthMode = showWeight && showHeight ? 'both' : showWeight ? 'weight' : showHeight ? 'height' : 'none';
     try {
         localStorage.setItem(GROWTH_MODE_STORAGE_KEY, growthMode);
     } catch {}
@@ -893,12 +903,19 @@ function toggleGrowthMetric(kind) {
 }
 
 function updateGrowthModeUI() {
+    const collapsed = growthMode === 'none';
     document.querySelectorAll('[data-growth-metric]').forEach(metric => {
         const kind = metric.dataset.growthMetric;
         const active = growthMetricVisible(kind);
         metric.classList.toggle('is-active', active);
         metric.setAttribute('aria-pressed', String(active));
     });
+    const panel = document.getElementById('growth-panel');
+    const shell = document.getElementById('growth-visual-shell');
+    panel?.classList.toggle('is-growth-collapsed', collapsed);
+    shell?.classList.toggle('is-collapsed', collapsed);
+    shell?.setAttribute('aria-hidden', String(collapsed));
+    shell?.toggleAttribute('inert', collapsed);
 }
 
 function getGrowthRows() {
@@ -956,6 +973,10 @@ function renderGrowthChart() {
     renderGrowthSummary(series);
 
     if (!canvas) return;
+    if (growthMode === 'none') {
+        setChartEmpty(canvas, empty, false);
+        return;
+    }
     const hasWeight = series.some(item => item.weight !== null);
     const hasHeight = series.some(item => item.height !== null);
     const hasData = hasWeight || hasHeight;
@@ -1091,8 +1112,15 @@ function renderGrowthChart() {
 }
 
 function syncGrowthChartMode(animate) {
+    if (growthMode === 'none') {
+        growthChartInstance = destroyChart(growthChartInstance);
+        return;
+    }
+    if (!growthChartInstance) {
+        if (trendsData) renderGrowthChart();
+        return;
+    }
     const chart = growthChartInstance;
-    if (!chart) return;
 
     const hasWeight = chart.data.datasets[0].data.some(value => value !== null);
     const hasHeight = chart.data.datasets[1].data.some(value => value !== null);
@@ -1106,6 +1134,9 @@ function syncGrowthChartMode(animate) {
     chart.options.scales.yHeight.grid.drawOnChartArea = growthMode === 'height' || !hasWeight;
     chart.options.animation = animate ? chartAnimationOptions() : { duration: 0 };
     chart.update();
+    if (animate) {
+        setTimeout(() => growthChartInstance?.resize(), 360);
+    }
 }
 
 function renderGrowthSummary(series) {

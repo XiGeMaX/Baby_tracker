@@ -22,6 +22,159 @@ function appUrl(path) {
     return `${base}${normalized}`;
 }
 
+// ── Global Preferences ──────────────────────────────────
+const AppPreferences = {
+    _showLunar: document.documentElement.dataset.showLunar === '1',
+    get showLunar() {
+        return this._showLunar;
+    },
+    setLunar(enabled) {
+        const next = Boolean(enabled);
+        if (this._showLunar === next) return;
+        this._showLunar = next;
+        document.documentElement.dataset.showLunar = next ? '1' : '0';
+        document.dispatchEvent(new CustomEvent('baby-tracker:preferences-changed', {
+            detail: { show_lunar: next },
+        }));
+    },
+};
+window.AppPreferences = AppPreferences;
+
+// ── Baby Switcher ─────────────────────────────────────────
+const BabySwitcher = {
+    babies: [],
+    activeBabyId: Number(document.documentElement.dataset.activeBabyId) || 0,
+    _loadPromise: null,
+    _bound: false,
+    _hydrating: new Set(),
+
+    activeBaby() {
+        return this.babies.find(baby => Number(baby.id) === this.activeBabyId) || this.babies[0] || null;
+    },
+
+    babyName(babyId) {
+        const baby = this.babies.find(item => Number(item.id) === Number(babyId));
+        return baby ? String(baby.name || '宝宝') : `婴儿 #${babyId}`;
+    },
+
+    async load(force = false) {
+        if (!force && this.babies.length > 0) return this.babies;
+        if (this._loadPromise) return this._loadPromise;
+        this._loadPromise = api('/api/babies')
+            .then(data => {
+                this.babies = Array.isArray(data.babies) ? data.babies : [];
+                this.activeBabyId = Number(data.active_baby_id) || Number(this.babies[0]?.id) || 0;
+                document.documentElement.dataset.activeBabyId = String(this.activeBabyId);
+                this.renderAll();
+                return this.babies;
+            })
+            .finally(() => {
+                this._loadPromise = null;
+            });
+        return this._loadPromise;
+    },
+
+    renderAll() {
+        document.querySelectorAll('[data-baby-switcher]').forEach(root => this.renderControl(root));
+    },
+
+    renderControl(root) {
+        if (!(root instanceof HTMLElement)) return;
+        const select = root.querySelector('select');
+        if (!select) return;
+        const current = this.activeBaby();
+        this._hydrating.add(select);
+        select.replaceChildren(...this.babies.map(baby => {
+            const option = document.createElement('option');
+            option.value = String(baby.id);
+            option.textContent = String(baby.name || '宝宝');
+            option.selected = Number(baby.id) === Number(current?.id);
+            return option;
+        }));
+        this._hydrating.delete(select);
+        root.classList.remove('is-loading');
+        root.classList.toggle('is-single', this.babies.length <= 1);
+        root.dataset.activeBabyId = String(current?.id || '');
+        select.disabled = this.babies.length <= 1;
+        window.ThemeControls?.refresh(select);
+    },
+
+    bind(root) {
+        const select = root?.querySelector('select');
+        if (!select || select.dataset.babySwitcherBound === 'true') return;
+        select.dataset.babySwitcherBound = 'true';
+        select.addEventListener('change', () => {
+            if (this._hydrating.has(select)) return;
+            const babyId = Number(select.value);
+            if (!babyId || babyId === this.activeBabyId) return;
+            this.activate(babyId);
+        });
+    },
+
+    initTree(root = document) {
+        if (root.matches?.('[data-baby-switcher]')) {
+            this.renderControl(root);
+            this.bind(root);
+        }
+        root.querySelectorAll?.('[data-baby-switcher]').forEach(control => {
+            this.renderControl(control);
+            this.bind(control);
+        });
+    },
+
+    async activate(babyId) {
+        if (!babyId || babyId === this.activeBabyId) return;
+        const controls = document.querySelectorAll('[data-baby-switcher]');
+        controls.forEach(control => control.classList.add('is-busy'));
+        try {
+            const data = await api(`/api/babies/${babyId}/activate`, { method: 'POST' });
+            this.activeBabyId = Number(data.active_baby_id) || babyId;
+            document.documentElement.dataset.activeBabyId = String(this.activeBabyId);
+            this.renderAll();
+            document.dispatchEvent(new CustomEvent('baby-tracker:baby-changed', {
+                detail: {
+                    baby_id: this.activeBabyId,
+                    baby: data.baby || this.activeBaby(),
+                },
+            }));
+            showToast(`已切换到 ${this.babyName(this.activeBabyId)}`);
+        } catch (error) {
+            this.renderAll();
+            showToast(error.message || '切换婴儿失败', 'error');
+        } finally {
+            controls.forEach(control => control.classList.remove('is-busy'));
+        }
+    },
+
+    start() {
+        if (this._bound) return;
+        this._bound = true;
+        this.initTree(document);
+        const loadBabies = () => this.load().catch(error => {
+            showToast(error.message || '加载婴儿列表失败', 'error');
+        });
+        if (document.querySelector('[data-baby-switcher]')) loadBabies();
+        const observer = new MutationObserver(records => {
+            records.forEach(record => {
+                record.addedNodes.forEach(node => {
+                    if (node.nodeType !== Node.ELEMENT_NODE) return;
+                    this.initTree(node);
+                    if (node.matches?.('[data-baby-switcher]') || node.querySelector?.('[data-baby-switcher]')) {
+                        loadBabies();
+                    }
+                });
+            });
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+    },
+};
+window.BabySwitcher = BabySwitcher;
+
+function syncToastSuffix(data) {
+    const count = Array.isArray(data?.synced_baby_ids) ? data.synced_baby_ids.length : 0;
+    return count > 0 ? `，已同步到 ${count} 个婴儿` : '';
+}
+
 // ── Toast ─────────────────────────────────────────────────
 const TOAST_VISIBLE_LIMIT = 3;
 const TOAST_STACK_OFFSET = 10;
@@ -35,6 +188,8 @@ const TOAST_TYPES = {
     warning: { icon: 'triangle-alert', duration: 4400 },
     error: { icon: 'circle-alert', duration: 5200 },
 };
+
+document.addEventListener('DOMContentLoaded', () => BabySwitcher.start(), { once: true });
 
 function resolveToastType(message, requestedType) {
     if (Object.prototype.hasOwnProperty.call(TOAST_TYPES, requestedType)) return requestedType;
