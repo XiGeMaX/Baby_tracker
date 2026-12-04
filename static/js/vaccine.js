@@ -14,6 +14,7 @@ let _vaccineSummaryTimer = null;
 let _growthTabsReady = false;
 let _growthTabAnimations = [];
 let _growthTabSwitchToken = 0;
+let _lunarCompact = window.innerWidth <= 380;
 
 function initVaccine() {
     // 重置 Tab 状态及事件委托标志，保证 SPA 重新进入时可重入
@@ -44,6 +45,12 @@ document.addEventListener('baby-tracker:preferences-changed', event => {
     if (event.detail?.show_lunar === undefined) return;
     if (document.getElementById('cal-grid')) renderCalendar();
 });
+window.addEventListener('resize', () => {
+    const compact = window.innerWidth <= 380;
+    if (compact === _lunarCompact) return;
+    _lunarCompact = compact;
+    if (window.AppPreferences?.showLunar && document.getElementById('cal-grid')) renderCalendar();
+}, { passive: true });
 
 // ── Tab 切换 ─────────────────────────────────────────────
 function switchTab(tab, options = {}) {
@@ -95,6 +102,10 @@ function updateGrowthTabChrome(tab, animateIndicator) {
         action.setAttribute('aria-hidden', String(!active));
         action.toggleAttribute('inert', !active);
     });
+    const actionSlot = document.getElementById('growth-action-slot');
+    if (actionSlot) {
+        actionSlot.hidden = !actionSlot.querySelector('[data-growth-action].is-active');
+    }
 
     positionGrowthTabIndicator(animateIndicator);
 }
@@ -1259,7 +1270,7 @@ function renderCalendar() {
     for (let d = 1; d <= daysInMonth; d++) {
         const dateStr = `${calYear}-${String(calMonth+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
         const lunar = window.AppPreferences?.showLunar
-            ? window.ThemeControls?.lunarDay?.(dateStr) || ''
+            ? window.ThemeControls?.lunarDay?.(dateStr, _lunarCompact) || ''
             : '';
         const isToday = dateStr === today;
         const isSelected = dateStr === selectedDate;

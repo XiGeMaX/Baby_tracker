@@ -10,12 +10,9 @@
             <p class="page-subtitle trends-period-copy" id="trends-period-copy">近 14 天</p>
         </div>
         <div class="page-actions">
-            <div class="baby-switcher is-loading" data-baby-switcher>
-                <span class="baby-switcher-mark" aria-hidden="true"><i data-lucide="baby"></i></span>
-                <label class="sr-only" for="trends-baby-switcher">切换当前婴儿</label>
-                <select id="trends-baby-switcher" class="input-field" aria-label="切换当前婴儿">
-                    <option value="">加载中</option>
-                </select>
+            <div class="baby-switcher is-loading" data-baby-switcher role="group" aria-label="切换当前婴儿">
+                <span class="baby-switcher-indicator" aria-hidden="true"></span>
+                <span class="baby-switcher-loading" data-baby-loading aria-live="polite">加载中</span>
             </div>
         </div>
     </header>

@@ -10,20 +10,14 @@
             <p id="vaccine-age" class="page-subtitle page-meta"></p>
         </div>
         <div class="growth-header-actions">
-            <div class="baby-switcher is-loading" data-baby-switcher>
-                <span class="baby-switcher-mark" aria-hidden="true"><i data-lucide="baby"></i></span>
-                <label class="sr-only" for="growth-baby-switcher">切换当前婴儿</label>
-                <select id="growth-baby-switcher" class="input-field" aria-label="切换当前婴儿">
-                    <option value="">加载中</option>
-                </select>
-            </div>
             <div id="growth-action-slot" class="growth-action-slot">
-                <div id="date-picker-wrap" data-growth-action="schedule" class="growth-action growth-date-picker is-active">
-                    <input type="date" id="schedule-date-picker" class="input-field" aria-label="选择日程日期" onchange="onScheduleDatePick(this.value)">
-                </div>
                 <button type="button" id="vaccine-add-btn" data-growth-action="vaccine" onclick="showAddVaccineModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 自定义</button>
                 <button type="button" id="health-add-btn" data-growth-action="health" onclick="showAddHealthModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 自定义</button>
                 <button type="button" id="countdown-add-btn" data-growth-action="countdown" onclick="showCountdownModal()" class="growth-action text-xs rounded border border-accent/30 text-accent hover:bg-accent/10" aria-hidden="true">+ 倒数日</button>
+            </div>
+            <div class="baby-switcher is-loading" data-baby-switcher role="group" aria-label="切换当前婴儿">
+                <span class="baby-switcher-indicator" aria-hidden="true"></span>
+                <span class="baby-switcher-loading" data-baby-loading aria-live="polite">加载中</span>
             </div>
         </div>
     </header>
@@ -43,12 +37,15 @@
         <!-- 历史日历 -->
         <div>
             <div class="card">
-                <div class="flex items-center justify-between mb-3">
-                    <button class="text-text-muted hover:text-text-secondary transition-colors p-1" onclick="changeMonth(-1)">
+                <div class="growth-calendar-header">
+                    <button type="button" class="growth-calendar-nav" aria-label="上个月" onclick="changeMonth(-1)">
                         <i data-lucide="chevron-left" class="w-5 h-5"></i>
                     </button>
                     <span class="font-mono text-sm text-text-secondary" id="cal-month-label"></span>
-                    <button class="text-text-muted hover:text-text-secondary transition-colors p-1" onclick="changeMonth(1)">
+                    <div id="date-picker-wrap" class="growth-calendar-date growth-date-picker">
+                        <input type="date" id="schedule-date-picker" class="input-field" aria-label="选择日程日期" onchange="onScheduleDatePick(this.value)">
+                    </div>
+                    <button type="button" class="growth-calendar-nav" aria-label="下个月" onclick="changeMonth(1)">
                         <i data-lucide="chevron-right" class="w-5 h-5"></i>
                     </button>
                 </div>

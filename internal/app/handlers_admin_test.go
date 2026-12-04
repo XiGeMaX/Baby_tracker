@@ -92,3 +92,35 @@ func TestResetPasswordAllowsAdminAccount(t *testing.T) {
 		t.Fatalf("new password login status = %d, body = %s", response.Code, response.Body.String())
 	}
 }
+
+func TestUpdateSettingsAllowsApprovedUserToToggleLunarOnly(t *testing.T) {
+	t.Parallel()
+	application := newTestApp(t)
+	cookie := loginAsApprovedUser(t, application, "caregiver")
+
+	lunarRequest := httptest.NewRequest(http.MethodPut, "/api/settings",
+		strings.NewReader(`{"show_lunar":"1"}`))
+	lunarRequest.Header.Set("Content-Type", "application/json")
+	lunarResponse := performRequest(application, lunarRequest, cookie)
+	if lunarResponse.Code != http.StatusOK {
+		t.Fatalf("lunar preference status = %d, body = %s", lunarResponse.Code, lunarResponse.Body.String())
+	}
+
+	var showLunar string
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT value FROM settings WHERE key = 'show_lunar'").Scan(&showLunar); err != nil {
+		t.Fatal(err)
+	}
+	if showLunar != "1" {
+		t.Fatalf("show_lunar = %q, want 1", showLunar)
+	}
+
+	adminRequest := httptest.NewRequest(http.MethodPut, "/api/settings",
+		strings.NewReader(`{"feeds_per_day":"10"}`))
+	adminRequest.Header.Set("Content-Type", "application/json")
+	adminResponse := performRequest(application, adminRequest, cookie)
+	if adminResponse.Code != http.StatusForbidden {
+		t.Fatalf("admin-only settings status = %d, want %d, body = %s",
+			adminResponse.Code, http.StatusForbidden, adminResponse.Body.String())
+	}
+}

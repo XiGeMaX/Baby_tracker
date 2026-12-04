@@ -98,14 +98,18 @@ func (a *App) getSettings(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	user := apiUser(r)
-	if !isAdmin(user) {
-		writeError(w, http.StatusForbidden, "仅管理员可修改")
-		return
-	}
 	var input map[string]any
 	if err := decodeJSON(w, r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式无效")
 		return
+	}
+	if !isAdmin(user) {
+		for key := range input {
+			if key != "show_lunar" {
+				writeError(w, http.StatusForbidden, "仅管理员可修改")
+				return
+			}
+		}
 	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {

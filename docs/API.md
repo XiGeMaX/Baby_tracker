@@ -219,7 +219,7 @@
 | GET | `/api/sync-settings` | 已审批会话 | 无 | `200`，当前源婴儿视角的同时记录配置 |
 | PUT | `/api/sync-settings` | 管理员 | `enabled`、`record_types`、`target_baby_ids` | `200`，规范化后的配置 |
 | GET | `/api/settings` | 已审批会话 | 无 | `200`，键值对象；敏感密钥已过滤 |
-| PUT | `/api/settings` | 管理员 | 非敏感设置键值对象 | `200`，`message` |
+| PUT | `/api/settings` | 管理员；已审批用户仅可改 `show_lunar` | 非敏感设置键值对象 | `200`，`message` |
 | GET | `/api/milk-estimate` | 已审批会话 | 可选 `baby_id` | `200`，奶量估算对象 |
 
 宝宝对象：
@@ -267,7 +267,7 @@
 - `GET /api/sync-settings` 按当前源婴儿过滤目标；若切换后没有剩余目标，返回 `enabled=false` 和空目标列表，但不会改写已存储配置。
 - 同步只覆盖网页手动记录、快速按钮、网页疫苗记录、HA 和 MCP 的新增入口；只新增，不联动后续编辑或删除。
 
-`GET /api/settings` 不返回 `ha_api_key` 和 `mcp_api_key`。`PUT /api/settings` 也不接受敏感密钥；MCP 开关与权限必须使用 `/api/mcp/config`，HA 与 MCP 密钥必须使用各自的 `/api/*/api-key` 接口。
+`GET /api/settings` 不返回 `ha_api_key` 和 `mcp_api_key`。`PUT /api/settings` 也不接受敏感密钥；MCP 开关与权限必须使用 `/api/mcp/config`，HA 与 MCP 密钥必须使用各自的 `/api/*/api-key` 接口。管理员可更新全部非敏感设置；已审批普通用户只能更新 `show_lunar`，用于在日期选择器浮层中切换全局农历显示，提交任何其他设置键都会返回 `403`。
 
 `show_lunar` 为全局农历显示设置，值为 `"1"` 或 `"0"`。开启后成长月历、趋势日期选择器和通用表单日期选择器会在公历日期下显示农历日；前端使用浏览器 `Intl.DateTimeFormat('zh-CN-u-ca-chinese')`，不依赖外部服务。
 

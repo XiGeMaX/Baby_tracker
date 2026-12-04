@@ -37,6 +37,20 @@ const AppPreferences = {
             detail: { show_lunar: next },
         }));
     },
+    async setLunarPersisted(enabled) {
+        const previous = this.showLunar;
+        const next = Boolean(enabled);
+        this.setLunar(next);
+        try {
+            await api('/api/settings', {
+                method: 'PUT',
+                body: JSON.stringify({ show_lunar: next ? '1' : '0' }),
+            });
+        } catch (error) {
+            this.setLunar(previous);
+            throw error;
+        }
+    },
 };
 window.AppPreferences = AppPreferences;
 
@@ -46,7 +60,6 @@ const BabySwitcher = {
     activeBabyId: Number(document.documentElement.dataset.activeBabyId) || 0,
     _loadPromise: null,
     _bound: false,
-    _hydrating: new Set(),
 
     activeBaby() {
         return this.babies.find(baby => Number(baby.id) === this.activeBabyId) || this.babies[0] || null;
@@ -80,34 +93,87 @@ const BabySwitcher = {
 
     renderControl(root) {
         if (!(root instanceof HTMLElement)) return;
-        const select = root.querySelector('select');
-        if (!select) return;
+        const loadingElement = root.querySelector('[data-baby-loading]');
         const current = this.activeBaby();
-        this._hydrating.add(select);
-        select.replaceChildren(...this.babies.map(baby => {
-            const option = document.createElement('option');
-            option.value = String(baby.id);
-            option.textContent = String(baby.name || '宝宝');
-            option.selected = Number(baby.id) === Number(current?.id);
-            return option;
-        }));
-        this._hydrating.delete(select);
-        root.classList.remove('is-loading');
-        root.classList.toggle('is-single', this.babies.length <= 1);
+        const total = this.babies.length;
+        const loading = total === 0;
+        const animate = root.dataset.babySwitcherReady === 'true';
+
+        root.querySelectorAll('[data-baby-option]').forEach(option => option.remove());
+        root.style.setProperty('--baby-count', String(Math.max(1, total)));
+        root.classList.toggle('is-loading', loading);
+        root.classList.toggle('is-single', !loading && total <= 1);
+        root.classList.toggle('is-dense', !loading && total >= 4);
         root.dataset.activeBabyId = String(current?.id || '');
-        select.disabled = this.babies.length <= 1;
-        window.ThemeControls?.refresh(select);
+        root.setAttribute('aria-busy', loading ? 'true' : 'false');
+
+        if (loading) {
+            if (loadingElement) loadingElement.hidden = false;
+            const indicator = root.querySelector('.baby-switcher-indicator');
+            if (indicator) {
+                indicator.style.opacity = '0';
+                indicator.style.width = '0';
+            }
+            return;
+        }
+
+        if (loadingElement) loadingElement.hidden = true;
+        this.babies.forEach(baby => {
+            const active = Number(baby.id) === Number(current?.id);
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'baby-switcher-option';
+            button.dataset.babyOption = String(baby.id);
+            button.textContent = String(baby.name || '宝宝');
+            button.disabled = total <= 1;
+            button.setAttribute('aria-pressed', String(active));
+            button.setAttribute('aria-label', `${active ? '当前婴儿' : '切换到'} ${button.textContent}`);
+            button.title = active ? `当前婴儿：${button.textContent}` : `切换到 ${button.textContent}`;
+            if (active) button.setAttribute('aria-current', 'true');
+            root.insertBefore(button, loadingElement || null);
+        });
+        this.positionIndicator(root, animate);
+        root.dataset.babySwitcherReady = 'true';
+    },
+
+    positionIndicator(root, animate = true) {
+        const indicator = root.querySelector('.baby-switcher-indicator');
+        const active = root.querySelector('[data-baby-option][aria-current="true"]');
+        if (!indicator || !active) return;
+        const rootRect = root.getBoundingClientRect();
+        const activeRect = active.getBoundingClientRect();
+        const reduced = window.MotionFX?.reducedMotion.matches;
+        const x = activeRect.left - rootRect.left - root.clientLeft;
+        const y = activeRect.top - rootRect.top - root.clientTop;
+
+        if (!animate || reduced) indicator.style.transition = 'none';
+        indicator.style.width = `${activeRect.width}px`;
+        indicator.style.height = `${activeRect.height}px`;
+        indicator.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+        indicator.style.opacity = '1';
+        if (!animate || reduced) {
+            void indicator.offsetWidth;
+            indicator.style.transition = '';
+        }
     },
 
     bind(root) {
-        const select = root?.querySelector('select');
-        if (!select || select.dataset.babySwitcherBound === 'true') return;
-        select.dataset.babySwitcherBound = 'true';
-        select.addEventListener('change', () => {
-            if (this._hydrating.has(select)) return;
-            const babyId = Number(select.value);
-            if (!babyId || babyId === this.activeBabyId) return;
-            this.activate(babyId);
+        if (!(root instanceof HTMLElement) || root.dataset.babySwitcherBound === 'true') return;
+        root.dataset.babySwitcherBound = 'true';
+        root.addEventListener('click', event => {
+            const button = event.target.closest('[data-baby-option]');
+            if (!button || button.disabled) return;
+            this.activate(Number(button.dataset.babyOption));
+        });
+        root.addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+            const options = [...root.querySelectorAll('[data-baby-option]:not(:disabled)')];
+            const currentIndex = options.indexOf(event.target.closest('[data-baby-option]'));
+            if (currentIndex < 0 || options.length <= 1) return;
+            event.preventDefault();
+            const direction = event.key === 'ArrowRight' ? 1 : -1;
+            const target = options[(currentIndex + direction + options.length) % options.length];
+            this.activate(Number(target.dataset.babyOption));
         });
     },
 
@@ -125,12 +191,18 @@ const BabySwitcher = {
     async activate(babyId) {
         if (!babyId || babyId === this.activeBabyId) return;
         const controls = document.querySelectorAll('[data-baby-switcher]');
+        const restoreFocus = Boolean(document.activeElement?.closest('[data-baby-switcher]'));
         controls.forEach(control => control.classList.add('is-busy'));
         try {
             const data = await api(`/api/babies/${babyId}/activate`, { method: 'POST' });
             this.activeBabyId = Number(data.active_baby_id) || babyId;
             document.documentElement.dataset.activeBabyId = String(this.activeBabyId);
             this.renderAll();
+            if (restoreFocus) {
+                requestAnimationFrame(() => {
+                    document.querySelector('[data-baby-option][aria-current="true"]')?.focus({ preventScroll: true });
+                });
+            }
             document.dispatchEvent(new CustomEvent('baby-tracker:baby-changed', {
                 detail: {
                     baby_id: this.activeBabyId,
@@ -153,6 +225,13 @@ const BabySwitcher = {
         const loadBabies = () => this.load().catch(error => {
             showToast(error.message || '加载婴儿列表失败', 'error');
         });
+        const positionControls = () => {
+            document.querySelectorAll('[data-baby-switcher]').forEach(control => {
+                this.positionIndicator(control, false);
+            });
+        };
+        window.addEventListener('resize', positionControls, { passive: true });
+        document.fonts?.ready.then(positionControls);
         if (document.querySelector('[data-baby-switcher]')) loadBabies();
         const observer = new MutationObserver(records => {
             records.forEach(record => {

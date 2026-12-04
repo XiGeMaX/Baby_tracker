@@ -3492,6 +3492,10 @@ h1.text-xl,
     text-wrap: balance;
 }
 
+.page-header .page-title {
+    white-space: nowrap;
+}
+
 .page-subtitle,
 .trends-period-copy {
     margin: 2px 0 0;
@@ -3795,7 +3799,7 @@ textarea.input-field {
 
 .growth-action-slot {
     width: 112px;
-    height: var(--control-height);
+    height: var(--control-height-sm);
     flex: 0 0 112px;
 }
 
@@ -4500,11 +4504,89 @@ input[type="number"].input-field::-webkit-outer-spin-button {
 
 .ui-calendar-footer {
     display: flex;
-    justify-content: flex-end;
+    align-items: center;
+    justify-content: space-between;
     gap: var(--space-2);
+    flex-wrap: wrap;
     margin-top: 7px;
     padding-top: 7px;
     border-top: 1px solid var(--c-border);
+}
+
+.ui-calendar-footer-actions {
+    display: inline-flex;
+    gap: var(--space-1);
+    margin-left: auto;
+}
+
+.ui-calendar-lunar-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--control-height-sm);
+    padding: 0 var(--space-2);
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--c-text-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--text-label);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+    transition:
+        color var(--motion-fast) ease,
+        background-color var(--motion-fast) ease,
+        border-color var(--motion-fast) ease;
+}
+
+.ui-calendar-lunar-toggle:hover,
+.ui-calendar-lunar-toggle:focus-visible {
+    border-color: var(--c-border);
+    background: var(--c-hover-overlay);
+    color: var(--c-text-primary);
+    outline: 0;
+}
+
+.ui-calendar-lunar-toggle:disabled {
+    cursor: wait;
+    opacity: 0.62;
+}
+
+.ui-calendar-lunar-switch {
+    position: relative;
+    display: inline-block;
+    width: 28px;
+    height: 16px;
+    flex: 0 0 28px;
+    border: 1px solid var(--c-border-hover);
+    border-radius: var(--radius-pill);
+    background: var(--c-control-track);
+    transition:
+        background-color var(--motion-fast) ease,
+        border-color var(--motion-fast) ease;
+}
+
+.ui-calendar-lunar-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--c-text-muted);
+    transition:
+        transform var(--motion-standard) var(--motion-out),
+        background-color var(--motion-fast) ease;
+}
+
+.ui-calendar-lunar-toggle[aria-checked="true"] .ui-calendar-lunar-switch {
+    border-color: var(--c-accent);
+    background: var(--c-accent);
+}
+
+.ui-calendar-lunar-toggle[aria-checked="true"] .ui-calendar-lunar-thumb {
+    background: var(--c-accent-foreground);
+    transform: translate3d(12px, 0, 0);
 }
 
 .ui-calendar-action {
@@ -4891,24 +4973,29 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
 
 /* ── Multi-baby, sync, lunar and growth collapse ─────── */
 .baby-switcher {
-    display: inline-flex;
+    --baby-count: 1;
+    position: relative;
+    display: inline-grid;
+    grid-template-columns: repeat(var(--baby-count), minmax(0, 1fr));
     align-items: center;
-    gap: 6px;
-    width: 154px;
-    max-width: min(154px, 42vw);
-    height: 36px;
-    min-height: 36px;
-    padding: 0 7px 0 10px;
+    gap: 2px;
+    width: min(calc(var(--baby-count) * 58px + 6px), min(380px, 58vw));
+    min-width: min(calc(var(--baby-count) * 34px + 6px), 58vw);
+    max-width: min(380px, 58vw);
+    height: var(--control-height-sm);
+    min-height: var(--control-height-sm);
+    padding: 3px;
+    overflow: hidden;
     border: 1px solid color-mix(in srgb, var(--c-border-hover) 78%, transparent);
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-control);
     background: color-mix(in srgb, var(--c-surface) 72%, transparent);
-    box-shadow: 0 5px 18px color-mix(in srgb, var(--c-shadow) 28%, transparent);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--c-shadow) 22%, transparent);
     backdrop-filter: blur(16px) saturate(135%);
+    isolation: isolate;
     transition:
         border-color var(--motion-standard) ease,
         background-color var(--motion-standard) ease,
-        opacity var(--motion-standard) ease,
-        scale var(--motion-standard) var(--motion-out);
+        opacity var(--motion-standard) ease;
 }
 
 .baby-switcher:hover {
@@ -4916,66 +5003,103 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     background: color-mix(in srgb, var(--c-accent) 6%, var(--c-surface));
 }
 
-.baby-switcher-mark {
+.baby-switcher-indicator {
+    position: absolute;
+    z-index: 0;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    border-radius: var(--radius-xs);
+    background: var(--c-accent);
+    box-shadow: 0 3px 10px color-mix(in srgb, var(--c-shadow) 42%, transparent);
+    pointer-events: none;
+    transition:
+        transform var(--motion-standard) var(--motion-out),
+        width var(--motion-standard) var(--motion-out),
+        height var(--motion-standard) var(--motion-out),
+        opacity var(--motion-fast) ease;
+}
+
+.baby-switcher-option {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
-    flex: 0 0 20px;
-    border-radius: 50%;
-    color: var(--c-accent);
-    background: color-mix(in srgb, var(--c-accent) 11%, transparent);
-}
-
-.baby-switcher-mark svg {
-    width: 13px;
-    height: 13px;
-}
-
-.baby-switcher .ui-control {
-    flex: 1 1 auto;
-    width: auto;
     min-width: 0;
-}
-
-.baby-switcher .ui-select-trigger {
-    height: 30px;
-    min-height: 30px;
-    padding: 0 2px 0 0;
+    height: 100%;
+    padding: 0 clamp(4px, 1vw, 9px);
+    overflow: hidden;
     border: 0;
+    border-radius: var(--radius-xs);
     background: transparent;
-    box-shadow: none;
-    color: var(--c-text-secondary);
+    color: var(--c-text-muted);
+    font-family: var(--font-sans);
     font-size: var(--text-meta);
+    font-weight: var(--weight-medium);
+    line-height: 1;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        color var(--motion-fast) ease,
+        background-color var(--motion-fast) ease,
+        scale var(--motion-fast) var(--motion-out);
 }
 
-.baby-switcher .ui-select-trigger:hover {
-    border: 0;
-    background: transparent;
+.baby-switcher-option:not(:disabled):not([aria-current="true"]):hover {
+    background: color-mix(in srgb, var(--c-accent) 10%, transparent);
+    color: var(--c-text-secondary);
 }
 
-.baby-switcher .ui-select-trigger:focus-visible {
+.baby-switcher-option:not(:disabled):active {
+    scale: 0.92;
+}
+
+.baby-switcher-option:focus-visible {
+    z-index: 2;
     outline: 2px solid color-mix(in srgb, var(--c-accent) 60%, transparent);
-    outline-offset: 1px;
+    outline-offset: -1px;
 }
 
-.baby-switcher .ui-control-value {
+.baby-switcher-option[aria-current="true"] {
+    color: var(--c-accent-foreground);
     font-weight: var(--weight-semibold);
 }
 
-.baby-switcher .ui-control-icon {
-    width: 13px;
-    height: 13px;
-    flex-basis: 13px;
+.baby-switcher-option:disabled {
+    cursor: default;
+}
+
+.baby-switcher.is-dense .baby-switcher-option {
+    padding-inline: 3px;
+    font-size: 10px;
 }
 
 .baby-switcher.is-loading {
     opacity: 0.56;
 }
 
+.baby-switcher-loading {
+    position: absolute;
+    inset: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--c-text-muted);
+    font-size: var(--text-meta);
+    font-weight: var(--weight-medium);
+}
+
+.baby-switcher-loading[hidden] {
+    display: none;
+}
+
 .baby-switcher.is-single {
-    opacity: 0.74;
+    width: min(96px, 42vw);
+    min-width: 0;
+    opacity: 0.76;
 }
 
 .baby-switcher.is-busy {
@@ -4983,12 +5107,8 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     opacity: 0.72;
 }
 
-.baby-switcher.is-busy .baby-switcher-mark {
-    animation: baby-switcher-pulse 900ms ease-in-out infinite alternate;
-}
-
-@keyframes baby-switcher-pulse {
-    to { opacity: 0.45; transform: scale(0.88); }
+.baby-switcher.is-busy .baby-switcher-option {
+    color: color-mix(in srgb, currentColor 62%, transparent);
 }
 
 .growth-header-actions {
@@ -4999,19 +5119,62 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     min-width: 0;
 }
 
-.admin-preference-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    padding: 10px 12px;
-    border: 1px solid var(--c-border);
-    border-radius: var(--radius-control);
-    background: color-mix(in srgb, var(--c-hover-overlay) 65%, transparent);
+.growth-action-slot[hidden] {
+    display: none;
 }
 
-.admin-preference-copy {
+.growth-calendar-header {
+    display: grid;
+    grid-template-columns: 32px minmax(78px, 1fr) minmax(92px, 118px) 32px;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
+}
+
+.growth-calendar-header > #cal-month-label {
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.growth-calendar-nav {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: var(--control-height-sm);
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--c-text-muted);
+    cursor: pointer;
+    transition:
+        color var(--motion-fast) ease,
+        background-color var(--motion-fast) ease,
+        border-color var(--motion-fast) ease,
+        scale var(--motion-fast) var(--motion-out);
+}
+
+.growth-calendar-nav:hover,
+.growth-calendar-nav:focus-visible {
+    border-color: var(--c-border);
+    background: var(--c-hover-overlay);
+    color: var(--c-text-primary);
+    outline: 0;
+}
+
+.growth-calendar-nav:active {
+    scale: 0.94;
+}
+
+.growth-calendar-date {
+    min-width: 0;
+    height: var(--control-height-sm);
+}
+
+.growth-calendar-date.growth-date-picker {
+    width: 100%;
 }
 
 .baby-management {
@@ -5202,8 +5365,61 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
         filter var(--motion-standard) ease;
 }
 
-.baby-sync-options.is-disabled {
-    opacity: 0.52;
+.baby-sync-editor[hidden] {
+    display: none;
+}
+
+.baby-sync-editor {
+    margin-top: var(--space-3);
+    border-top: 1px solid var(--c-border);
+}
+
+.baby-sync-editor-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 18px;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: var(--control-height-sm);
+    padding: 10px 2px 0;
+    color: var(--c-text-secondary);
+    cursor: pointer;
+    list-style: none;
+}
+
+.baby-sync-editor-summary::-webkit-details-marker {
+    display: none;
+}
+
+.baby-sync-editor-summary:focus-visible {
+    border-radius: var(--radius-control);
+    outline: 2px solid color-mix(in srgb, var(--c-accent) 60%, transparent);
+    outline-offset: 3px;
+}
+
+.baby-sync-editor-title {
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
+}
+
+.baby-sync-editor-meta {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--c-text-muted);
+    font-size: var(--text-meta);
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.baby-sync-editor-icon {
+    width: 16px;
+    height: 16px;
+    color: var(--c-text-muted);
+    transition: transform var(--motion-standard) var(--motion-out);
+}
+
+.baby-sync-editor[open] .baby-sync-editor-icon {
+    transform: rotate(180deg);
 }
 
 .baby-sync-actions {
@@ -5216,6 +5432,14 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     color: var(--c-text-muted);
     font-size: var(--text-meta);
     line-height: 1.4;
+}
+
+.baby-sync-action-buttons {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    flex-wrap: wrap;
 }
 
 .baby-editor-grid {
@@ -5427,27 +5651,35 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     }
 
     .growth-header {
-        flex-wrap: wrap;
+        align-items: center;
+        flex-wrap: nowrap;
+        gap: 10px;
     }
 
     .growth-header-actions {
-        width: 100%;
+        width: auto;
+        flex: 0 1 auto;
         justify-content: flex-end;
+        gap: 8px;
+    }
+
+    .growth-header .page-heading {
+        flex: 0 0 auto;
     }
 }
 
 @media (max-width: 560px) {
     .baby-switcher {
-        width: 144px;
-        max-width: 46vw;
+        max-width: 58vw;
     }
 
-    .baby-switcher-mark {
-        display: none;
+    .baby-switcher-option {
+        padding-inline: 3px;
+        font-size: 10px;
     }
 
     .growth-header-actions {
-        gap: 8px;
+        gap: 6px;
     }
 
     .baby-sync-options {
@@ -5460,7 +5692,14 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
         flex-direction: column;
     }
 
-    .baby-sync-actions .btn-secondary {
+    .baby-sync-action-buttons {
+        width: 100%;
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .baby-sync-action-buttons .btn-primary,
+    .baby-sync-action-buttons .btn-danger {
         width: 100%;
     }
 
@@ -5484,13 +5723,29 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
 }
 
 @media (max-width: 380px) {
-    .baby-switcher {
-        width: 128px;
-        max-width: 44vw;
-        padding-left: 8px;
+    .growth-header {
+        gap: 8px;
     }
 
-    .baby-switcher .ui-select-trigger {
-        font-size: var(--text-meta);
+    .growth-action-slot {
+        width: 108px;
+        flex-basis: 108px;
+    }
+
+    .growth-calendar-header {
+        grid-template-columns: 28px minmax(78px, 1fr) 96px 28px;
+        gap: 4px;
+    }
+
+    .growth-calendar-nav {
+        width: 28px;
+    }
+
+    .growth-date-picker .ui-date-trigger {
+        padding-inline: 6px;
+    }
+
+    .growth-date-picker .ui-control-icon {
+        display: none;
     }
 }

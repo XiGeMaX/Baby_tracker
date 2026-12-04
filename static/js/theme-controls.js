@@ -22,6 +22,7 @@
     const refreshQueue = new Set();
     let refreshScheduled = false;
     let lunarFormatter = null;
+    let lunarDayFormatter = null;
 
     function nextId(prefix) {
         idCounter += 1;
@@ -600,9 +601,17 @@
         return window.AppPreferences?.showLunar === true;
     }
 
-    function lunarDay(value) {
+    function lunarDay(value, compact = false) {
         const date = value instanceof Date ? value : parseDate(value);
         if (!date) return '';
+        if (compact) {
+            if (!lunarDayFormatter) {
+                lunarDayFormatter = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
+                    day: 'numeric',
+                });
+            }
+            return lunarDayFormatter.format(date);
+        }
         if (!lunarFormatter) {
             lunarFormatter = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
                 month: 'short',
@@ -649,6 +658,40 @@
         function createFooter() {
             const footer = document.createElement('div');
             footer.className = 'ui-calendar-footer';
+            const lunarToggle = document.createElement('button');
+            lunarToggle.type = 'button';
+            lunarToggle.className = 'ui-calendar-lunar-toggle';
+            lunarToggle.setAttribute('role', 'switch');
+            lunarToggle.setAttribute('aria-checked', String(showLunarDates()));
+            lunarToggle.setAttribute('aria-label', '在日期下方显示农历');
+            const lunarLabel = document.createElement('span');
+            lunarLabel.textContent = '农历';
+            const lunarSwitch = document.createElement('span');
+            lunarSwitch.className = 'ui-calendar-lunar-switch';
+            lunarSwitch.setAttribute('aria-hidden', 'true');
+            const lunarThumb = document.createElement('span');
+            lunarThumb.className = 'ui-calendar-lunar-thumb';
+            lunarSwitch.appendChild(lunarThumb);
+            lunarToggle.append(lunarLabel, lunarSwitch);
+            lunarToggle.addEventListener('click', async () => {
+                if (lunarToggle.disabled) return;
+                const next = !showLunarDates();
+                lunarToggle.disabled = true;
+                lunarToggle.setAttribute('aria-busy', 'true');
+                try {
+                    await window.AppPreferences?.setLunarPersisted(next);
+                    if (popover.hidden || activeTrigger !== trigger) return;
+                    render('lunar');
+                } catch (error) {
+                    lunarToggle.disabled = false;
+                    lunarToggle.removeAttribute('aria-busy');
+                    focusWithoutScroll(lunarToggle);
+                    window.showToast?.(error.message || '保存农历设置失败', 'error');
+                }
+            });
+
+            const actions = document.createElement('div');
+            actions.className = 'ui-calendar-footer-actions';
             const todayButton = document.createElement('button');
             todayButton.type = 'button';
             todayButton.className = 'ui-calendar-action';
@@ -663,7 +706,8 @@
                 syncDate(input);
                 closePopover({ restoreFocus: true });
             });
-            footer.append(todayButton, clearButton);
+            actions.append(todayButton, clearButton);
+            footer.append(lunarToggle, actions);
             return footer;
         }
 
@@ -747,7 +791,7 @@
                 if (showLunarDates()) {
                     const lunar = document.createElement('span');
                     lunar.className = 'ui-calendar-lunar';
-                    lunar.textContent = lunarDay(value);
+                    lunar.textContent = lunarDay(value, window.innerWidth <= 380);
                     button.appendChild(lunar);
                 }
                 button.setAttribute('aria-label', formatDateDisplay(value));
@@ -781,7 +825,9 @@
                         ? popover.querySelector('.ui-calendar-nav[aria-label="下个月"]')
                         : focusTarget === 'title'
                             ? popover.querySelector('.ui-calendar-title-button')
-                            : null;
+                            : focusTarget === 'lunar'
+                                ? popover.querySelector('.ui-calendar-lunar-toggle')
+                                : null;
                 focusWithoutScroll(
                     navigation
                     || selected
@@ -923,7 +969,9 @@
                     ? back
                     : focusTarget === 'month'
                         ? selectedMonth
-                        : selectedYear || selectedMonth;
+                        : focusTarget === 'lunar'
+                            ? popover.querySelector('.ui-calendar-lunar-toggle')
+                            : selectedYear || selectedMonth;
                 focusWithoutScroll(target);
             });
         }

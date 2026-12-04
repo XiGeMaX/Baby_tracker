@@ -74,9 +74,19 @@ function initAdmin() {
         document.addEventListener('change', e => {
             const permissionInput = e.target.closest('[data-mcp-permission]');
             if (permissionInput) requestMcpPermissionChange(permissionInput.value);
+            if (e.target.closest('#sync-record-types, #sync-target-babies') && _syncSettings.enabled) {
+                const settings = selectedSyncSettings(true);
+                _syncSettings.record_types = settings.record_types;
+                _syncSettings.target_baby_ids = settings.target_baby_ids;
+                updateSyncSettingsUI();
+            }
         });
-        document.addEventListener('baby-tracker:baby-changed', () => {
-            loadBabies();
+        document.addEventListener('baby-tracker:baby-changed', event => {
+            const babyId = Number(event.detail?.baby_id);
+            if (babyId > 0) {
+                _adminActiveBabyId = babyId;
+                renderBabyList();
+            }
             loadSyncSettings();
         });
     }
@@ -687,7 +697,7 @@ function focusBabyAction(selector) {
     requestAnimationFrame(() => {
         const target = document.querySelector(selector)
             || document.querySelector('[data-add-baby]')
-            || document.querySelector('[data-baby-switcher] select');
+            || document.querySelector('[data-baby-switcher] [data-baby-option][aria-current="true"]');
         target?.focus({ preventScroll: true });
     });
 }
@@ -724,7 +734,9 @@ async function loadSyncSettings() {
     }
 }
 
-function applySyncSettings(settings) {
+function applySyncSettings(settings, { revealEditor = false } = {}) {
+    const editor = document.getElementById('sync-settings-editor');
+    const editorWasOpen = Boolean(editor && !editor.hidden && editor.open);
     _syncSettings = {
         enabled: Boolean(settings?.enabled),
         record_types: Array.isArray(settings?.record_types) ? settings.record_types.map(String) : [],
@@ -744,6 +756,13 @@ function applySyncSettings(settings) {
     });
     renderSyncTargets();
     updateSyncSettingsUI();
+    if (editor) {
+        if (!_syncSettings.enabled) {
+            editor.open = false;
+        } else if (revealEditor || editorWasOpen) {
+            editor.open = true;
+        }
+    }
     window.ThemeControls?.refresh(document.getElementById('sync-record-types'));
     window.ThemeControls?.refresh(document.getElementById('sync-target-babies'));
 }
@@ -751,76 +770,142 @@ function applySyncSettings(settings) {
 function updateSyncSettingsUI() {
     const multiBaby = _adminBabies.length > 1;
     const toggle = document.getElementById('sync-settings-toggle');
+    const editor = document.getElementById('sync-settings-editor');
     const options = document.getElementById('sync-settings-options');
     const status = document.getElementById('sync-settings-status');
+    const editorSummary = document.getElementById('sync-settings-editor-summary');
     const enabled = multiBaby && Boolean(_syncSettings.enabled);
     if (toggle) {
         toggle.setAttribute('aria-checked', String(enabled));
         toggle.disabled = !multiBaby || _syncSettingsBusy;
         toggle.setAttribute('aria-disabled', String(!multiBaby || _syncSettingsBusy));
+        toggle.setAttribute('aria-label', enabled ? '暂停一键同时记录' : '开启一键同时记录');
+    }
+    if (editor) {
+        editor.hidden = !enabled;
+        if (!enabled) editor.open = false;
     }
     if (options) {
-        options.classList.toggle('is-disabled', !enabled);
         options.setAttribute('aria-disabled', String(!enabled));
         options.querySelectorAll('select, button').forEach(control => {
             control.disabled = !enabled || _syncSettingsBusy;
         });
     }
+    if (editorSummary) {
+        editorSummary.textContent = enabled
+            ? `${_syncSettings.record_types.length} 个项目 · ${_syncSettings.target_baby_ids.length} 个目标`
+            : '选择记录项目和目标婴儿';
+    }
     if (status) {
         if (!multiBaby) {
             status.textContent = '添加第二个婴儿后可配置同时记录';
-        } else if (_syncSettings.enabled) {
+        } else if (enabled) {
             const count = _syncSettings.target_baby_ids.length;
-            status.textContent = `已开启，将新增记录同步到 ${count} 个目标婴儿`;
+            status.textContent = _persistedSyncSettings.enabled
+                ? `已开启，将新增记录同步到 ${count} 个目标婴儿`
+                : `待保存，确认项目和 ${count} 个目标婴儿后开启`;
         } else {
-            status.textContent = '仅新增记录会同步，后续编辑和删除互不联动';
+            status.textContent = '关闭时不会展开配置；开启后可编辑或删除同步规则';
         }
     }
 }
 
-function toggleSyncSettings() {
+function selectedSyncSettings(enabled = _syncSettings.enabled) {
+    const recordTypes = Array.from(document.getElementById('sync-record-types')?.selectedOptions || [])
+        .map(option => option.value)
+        .filter(Boolean);
+    const targetBabyIDs = Array.from(document.getElementById('sync-target-babies')?.selectedOptions || [])
+        .map(option => Number(option.value))
+        .filter(Boolean);
+    return {
+        enabled: Boolean(enabled),
+        record_types: recordTypes,
+        target_baby_ids: targetBabyIDs,
+    };
+}
+
+function focusSyncEditor() {
+    requestAnimationFrame(() => {
+        const target = document.getElementById('sync-record-types-trigger')
+            || document.getElementById('sync-record-types');
+        target?.focus({ preventScroll: true });
+    });
+}
+
+async function toggleSyncSettings() {
     if (_adminBabies.length <= 1 || _syncSettingsBusy) return;
-    _syncSettings.enabled = !_syncSettings.enabled;
+    if (_syncSettings.enabled) {
+        if (!_persistedSyncSettings.enabled) {
+            _syncSettings = {
+                ...selectedSyncSettings(false),
+                enabled: false,
+            };
+            updateSyncSettingsUI();
+            return;
+        }
+        await persistSyncSettings(selectedSyncSettings(false), {
+            successMessage: '已暂停同时记录，同步规则已保留',
+        });
+        return;
+    }
+    _syncSettings.enabled = true;
     updateSyncSettingsUI();
+    document.getElementById('sync-settings-editor')?.setAttribute('open', '');
+    focusSyncEditor();
 }
 
 async function saveSyncSettings() {
     if (_syncSettingsBusy || _adminBabies.length <= 1) return;
-    const recordTypes = Array.from(document.getElementById('sync-record-types').selectedOptions)
-        .map(option => option.value)
-        .filter(Boolean);
-    const targetBabyIDs = Array.from(document.getElementById('sync-target-babies').selectedOptions)
-        .map(option => Number(option.value))
-        .filter(Boolean);
-    if (_syncSettings.enabled && (recordTypes.length === 0 || targetBabyIDs.length === 0)) {
+    const settings = selectedSyncSettings(true);
+    if (settings.record_types.length === 0 || settings.target_baby_ids.length === 0) {
         showToast('开启同时记录时，请至少选择一个项目和一个目标婴儿', 'warning');
         return;
     }
+    await persistSyncSettings(settings, {
+        revealEditor: true,
+        successMessage: '同时记录设置已保存',
+    });
+}
+
+async function persistSyncSettings(settings, { revealEditor = false, successMessage = '同时记录设置已保存' } = {}) {
+    if (_syncSettingsBusy) return false;
     _syncSettingsBusy = true;
     updateSyncSettingsUI();
     try {
         const saved = await api('/api/sync-settings', {
             method: 'PUT',
-            body: JSON.stringify({
-                enabled: Boolean(_syncSettings.enabled),
-                record_types: recordTypes,
-                target_baby_ids: targetBabyIDs,
-            }),
+            body: JSON.stringify(settings),
         });
-        applySyncSettings(saved);
-        showToast('同时记录设置已保存');
+        applySyncSettings(saved, { revealEditor });
+        showToast(successMessage);
+        return true;
     } catch (error) {
         applySyncSettings(_persistedSyncSettings);
         showToast(error.message || '保存失败');
+        return false;
     } finally {
         _syncSettingsBusy = false;
-        document.querySelectorAll('#sync-record-types option').forEach(option => {
-            option.selected = _syncSettings.record_types.includes(option.value);
-        });
-        renderSyncTargets();
         updateSyncSettingsUI();
-        window.ThemeControls?.refresh(document.getElementById('sync-record-types'));
-        window.ThemeControls?.refresh(document.getElementById('sync-target-babies'));
+    }
+}
+
+async function deleteSyncSettings() {
+    if (_syncSettingsBusy || _adminBabies.length <= 1) return;
+    if (!await showConfirm('删除一键同时记录规则？已选项目和目标婴儿会被清空。', {
+        confirmText: '删除规则',
+        danger: true,
+    })) return;
+    const deleted = await persistSyncSettings({
+        enabled: false,
+        record_types: [],
+        target_baby_ids: [],
+    }, {
+        successMessage: '同步规则已删除',
+    });
+    if (deleted) {
+        requestAnimationFrame(() => {
+            document.getElementById('sync-settings-toggle')?.focus({ preventScroll: true });
+        });
     }
 }
 
@@ -833,29 +918,8 @@ async function loadSettings() {
         }
         document.getElementById('feeds-per-day').value = settings.feeds_per_day || 8;
         const showLunar = settings.show_lunar === '1' || settings.show_lunar === true;
-        const toggle = document.getElementById('show-lunar-toggle');
-        if (toggle) toggle.setAttribute('aria-checked', String(showLunar));
         window.AppPreferences?.setLunar(showLunar);
     } catch (e) { /* ignore */ }
-}
-
-async function toggleShowLunar() {
-    const toggle = document.getElementById('show-lunar-toggle');
-    if (!toggle) return;
-    const next = toggle.getAttribute('aria-checked') !== 'true';
-    toggle.setAttribute('aria-checked', String(next));
-    window.AppPreferences?.setLunar(next);
-    try {
-        await api('/api/settings', {
-            method: 'PUT',
-            body: JSON.stringify({ show_lunar: next ? '1' : '0' }),
-        });
-        showToast(next ? '已显示农历' : '已隐藏农历');
-    } catch (error) {
-        toggle.setAttribute('aria-checked', String(!next));
-        window.AppPreferences?.setLunar(!next);
-        showToast(error.message || '保存农历设置失败');
-    }
 }
 
 async function saveSettings() {

@@ -7,12 +7,9 @@
     <div class="page-header flex items-center justify-between">
         <h1 class="page-title text-xl font-semibold">管理</h1>
         <div class="page-actions">
-            <div class="baby-switcher is-loading" data-baby-switcher>
-                <span class="baby-switcher-mark" aria-hidden="true"><i data-lucide="baby"></i></span>
-                <label class="sr-only" for="admin-baby-switcher">切换当前婴儿</label>
-                <select id="admin-baby-switcher" class="input-field" aria-label="切换当前婴儿">
-                    <option value="">加载中</option>
-                </select>
+            <div class="baby-switcher is-loading" data-baby-switcher role="group" aria-label="切换当前婴儿">
+                <span class="baby-switcher-indicator" aria-hidden="true"></span>
+                <span class="baby-switcher-loading" data-baby-loading aria-live="polite">加载中</span>
             </div>
             <a href="/" class="btn-secondary text-text-muted hover:text-text-secondary transition-colors text-sm flex items-center gap-1">
                 <i data-lucide="arrow-left" class="w-4 h-4"></i>
@@ -42,17 +39,6 @@
                         <p class="text-xs text-text-muted">管理员账号：<span id="admin-account-name" class="font-mono text-text-secondary">{{ current_user.username }}</span></p>
                         <button class="btn-secondary text-xs px-3 py-1.5" data-change-admin-pw data-admin-id="{{ current_user.id }}" data-admin-name="{{ current_user.username }}">
                             修改管理密码
-                        </button>
-                    </div>
-                    <div class="admin-preference-row">
-                        <div class="admin-preference-copy">
-                            <p class="text-xs text-text-secondary">显示农历</p>
-                            <p class="text-[11px] text-text-muted">在月历和日期选择器日期下方显示农历日</p>
-                        </div>
-                        <button id="show-lunar-toggle" type="button" class="admin-switch" role="switch"
-                                aria-checked="false" aria-label="显示农历" onclick="toggleShowLunar()">
-                            <i data-lucide="calendar-days" class="admin-switch-icon" aria-hidden="true"></i>
-                            <span class="admin-switch-thumb" aria-hidden="true"></span>
                         </button>
                     </div>
                     <div id="mcp-settings-section" class="admin-settings-section border-t border-border pt-4">
@@ -249,28 +235,38 @@
                                     <span class="admin-switch-thumb" aria-hidden="true"></span>
                                 </button>
                             </div>
-                            <div id="sync-settings-options" class="baby-sync-options is-disabled" aria-disabled="true">
-                                <div>
-                                    <label class="field-label" for="sync-record-types">需要同时记录的项目</label>
-                                    <select id="sync-record-types" class="input-field" multiple data-placeholder="选择记录项目" disabled>
-                                        <option value="feed">喂养</option>
-                                        <option value="excrete">排泄</option>
-                                        <option value="supplement">补充</option>
-                                        <option value="symptom">症状</option>
-                                        <option value="vaccine">疫苗接种</option>
-                                    </select>
+                            <details id="sync-settings-editor" class="baby-sync-editor" hidden>
+                                <summary class="baby-sync-editor-summary">
+                                    <span class="baby-sync-editor-title">编辑同步配置</span>
+                                    <span id="sync-settings-editor-summary" class="baby-sync-editor-meta">选择记录项目和目标婴儿</span>
+                                    <i data-lucide="chevron-down" class="baby-sync-editor-icon" aria-hidden="true"></i>
+                                </summary>
+                                <div id="sync-settings-options" class="baby-sync-options">
+                                    <div>
+                                        <label class="field-label" for="sync-record-types">需要同时记录的项目</label>
+                                        <select id="sync-record-types" class="input-field" multiple data-placeholder="选择记录项目">
+                                            <option value="feed">喂养</option>
+                                            <option value="excrete">排泄</option>
+                                            <option value="supplement">补充</option>
+                                            <option value="symptom">症状</option>
+                                            <option value="vaccine">疫苗接种</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label class="field-label" for="sync-target-babies">同步到</label>
+                                        <select id="sync-target-babies" class="input-field" multiple data-placeholder="选择目标婴儿">
+                                            <option value="">加载中</option>
+                                        </select>
+                                    </div>
+                                    <div class="baby-sync-actions">
+                                        <span class="baby-sync-note">源婴儿始终记录，目标婴儿收到独立副本</span>
+                                        <div class="baby-sync-action-buttons">
+                                            <button type="button" class="btn-danger text-xs" onclick="deleteSyncSettings()">删除同步规则</button>
+                                            <button type="button" class="btn-primary text-xs" onclick="saveSyncSettings()">保存并开启</button>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div>
-                                    <label class="field-label" for="sync-target-babies">同步到</label>
-                                    <select id="sync-target-babies" class="input-field" multiple data-placeholder="选择目标婴儿" disabled>
-                                        <option value="">加载中</option>
-                                    </select>
-                                </div>
-                                <div class="baby-sync-actions">
-                                    <span class="baby-sync-note">源婴儿始终记录，目标婴儿收到独立副本</span>
-                                    <button type="button" class="btn-secondary text-xs" onclick="saveSyncSettings()">保存同时记录</button>
-                                </div>
-                            </div>
+                            </details>
                         </section>
                     </div>
                 </div>
