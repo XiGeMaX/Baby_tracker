@@ -5125,17 +5125,10 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
 
 .growth-calendar-header {
     display: grid;
-    grid-template-columns: 32px minmax(78px, 1fr) minmax(92px, 118px) 32px;
+    grid-template-columns: 32px minmax(0, 1fr) 32px;
     align-items: center;
     gap: var(--space-2);
     margin-bottom: var(--space-3);
-}
-
-.growth-calendar-header > #cal-month-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 .growth-calendar-nav {
@@ -5174,7 +5167,8 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
 }
 
 .growth-calendar-date.growth-date-picker {
-    width: 100%;
+    width: min(100%, 168px);
+    justify-self: center;
 }
 
 .baby-management {
@@ -5733,7 +5727,7 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     }
 
     .growth-calendar-header {
-        grid-template-columns: 28px minmax(78px, 1fr) 96px 28px;
+        grid-template-columns: 28px minmax(0, 1fr) 28px;
         gap: 4px;
     }
 

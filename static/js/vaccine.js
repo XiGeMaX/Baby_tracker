@@ -1250,10 +1250,6 @@ function changeMonth(delta) {
 }
 
 function renderCalendar() {
-    const label = document.getElementById('cal-month-label');
-    if (!label) return;
-    label.textContent = `${calYear}年${calMonth + 1}月`;
-
     const grid = document.getElementById('cal-grid');
     if (!grid) return;
     const firstDay = new Date(calYear, calMonth, 1);
