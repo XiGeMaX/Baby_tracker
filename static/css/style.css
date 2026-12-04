@@ -1370,40 +1370,6 @@ body.app-modal-open #fab-overlay {
     gap: 12px;
 }
 
-.growth-action-slot {
-    position: relative;
-    width: 64px;
-    height: 26px;
-    flex: 0 0 64px;
-}
-
-.growth-action {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    height: 100%;
-    padding: 4px 8px;
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transform: translate3d(0, 2px, 0);
-    transition:
-        opacity 140ms ease,
-        transform 180ms var(--motion-out),
-        visibility 0s linear 180ms;
-}
-
-.growth-action.is-active {
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-    transform: translate3d(0, 0, 0);
-    transition-delay: 0s;
-}
-
 .growth-tabs {
     position: relative;
     display: grid;
@@ -1554,6 +1520,58 @@ body.app-modal-open #fab-overlay {
     font-size: var(--text-meta);
     line-height: 1;
     white-space: nowrap;
+}
+
+.growth-section-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    margin-left: auto;
+}
+
+.growth-section-actions .growth-section-meta {
+    margin-left: 0;
+}
+
+.growth-section-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 80px;
+    height: var(--control-height-sm);
+    min-height: var(--control-height-sm);
+    padding: 0 var(--space-3);
+    border: 1px solid var(--c-accent-border);
+    border-radius: var(--radius-control);
+    background: var(--c-accent-soft);
+    color: var(--c-accent);
+    font-size: var(--text-label);
+    font-weight: var(--weight-medium);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+        background-color var(--motion-standard) ease,
+        border-color var(--motion-standard) ease,
+        scale var(--motion-fast) var(--motion-out);
+}
+
+.growth-section-action:hover {
+    border-color: color-mix(in srgb, var(--c-accent) 52%, transparent);
+    background: color-mix(in srgb, var(--c-accent) 16%, transparent);
+}
+
+.growth-section-action:active {
+    scale: 0.97;
+}
+
+.growth-section-action-icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    stroke-width: 2.25;
 }
 
 .growth-list {
@@ -3753,7 +3771,6 @@ textarea.input-field {
 }
 
 .trend-action-button,
-.growth-action,
 .trend-text-button {
     border-radius: var(--radius-control);
 }
@@ -3807,21 +3824,9 @@ textarea.input-field {
     min-height: 44px;
 }
 
-.growth-action-slot {
-    width: 112px;
-    height: var(--control-height-sm);
-    flex: 0 0 112px;
-}
-
 .growth-date-control {
     height: var(--control-height);
     min-height: var(--control-height);
-}
-
-.growth-action {
-    padding: 0 var(--space-3);
-    border-radius: var(--radius-control);
-    font-size: var(--text-label);
 }
 
 .trends-page {
@@ -5266,10 +5271,6 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     min-width: 0;
 }
 
-.growth-action-slot[hidden] {
-    display: none;
-}
-
 .growth-calendar-header {
     display: grid;
     grid-template-columns: 32px minmax(0, 1fr) 32px;
@@ -5874,11 +5875,6 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
 @media (max-width: 380px) {
     .growth-header {
         gap: 8px;
-    }
-
-    .growth-action-slot {
-        width: 108px;
-        flex-basis: 108px;
     }
 
     .growth-calendar-header {

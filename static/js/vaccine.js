@@ -96,17 +96,6 @@ function updateGrowthTabChrome(tab, animateIndicator) {
         btn.tabIndex = active ? 0 : -1;
     });
 
-    document.querySelectorAll('[data-growth-action]').forEach(action => {
-        const active = action.dataset.growthAction === tab;
-        action.classList.toggle('is-active', active);
-        action.setAttribute('aria-hidden', String(!active));
-        action.toggleAttribute('inert', !active);
-    });
-    const actionSlot = document.getElementById('growth-action-slot');
-    if (actionSlot) {
-        actionSlot.hidden = !actionSlot.querySelector('[data-growth-action].is-active');
-    }
-
     positionGrowthTabIndicator(animateIndicator);
 }
 
