@@ -757,16 +757,24 @@ function setupThemeObserver() {
     });
     _trendsObserver.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ['data-theme'],
+        attributeFilter: ['data-theme', 'data-baby-color'],
     });
 }
 
 // ── Theme and chart helpers ───────────────────────────────
+function colorWithAlpha(color, alpha) {
+    const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(color || '').trim());
+    if (!match) return `rgba(0,229,160,${alpha})`;
+    return `rgba(${parseInt(match[1], 16)},${parseInt(match[2], 16)},${parseInt(match[3], 16)},${alpha})`;
+}
+
 function getThemeColors() {
     const light = document.documentElement.getAttribute('data-theme') === 'light';
+    const styles = getComputedStyle(document.documentElement);
+    const accent = styles.getPropertyValue('--c-accent').trim() || (light ? '#047857' : '#00e5a0');
     return {
-        accent: light ? '#059669' : '#00e5a0',
-        accentBg: light ? 'rgba(5,150,105,0.16)' : 'rgba(0,229,160,0.18)',
+        accent,
+        accentBg: colorWithAlpha(accent, light ? 0.16 : 0.18),
         height: light ? '#2563eb' : '#60a5fa',
         heightBg: light ? 'rgba(37,99,235,0.14)' : 'rgba(96,165,250,0.16)',
         blue: light ? '#2563eb' : '#60a5fa',

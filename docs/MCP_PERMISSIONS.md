@@ -95,7 +95,7 @@ MCP 新增记录、快捷按钮记录和疫苗记录会遵循网页中的“一�
 
 | 工具 | 用途 |
 | --- | --- |
-| `baby_tracker_update_baby` | 修改宝宝姓名、性别、出生日期、体重和早产标记 |
+| `baby_tracker_update_baby` | 修改宝宝姓名、性别、出生日期、体重、早产标记和主题色 |
 | `baby_tracker_manage_records` | 修改或删除已有日常记录 |
 | `baby_tracker_manage_quick_buttons` | 创建、修改、排序或删除快捷按钮 |
 | `baby_tracker_update_settings` | 修改业务设置；密钥和 MCP 控制面配置不可修改 |

@@ -123,6 +123,15 @@ func TestBabyScopeMigrationPreservesLegacyRows(t *testing.T) {
 		}
 	}
 
+	var babyColor string
+	if err := application.db.QueryRowContext(ctx,
+		"SELECT color FROM babies WHERE id = 7").Scan(&babyColor); err != nil {
+		t.Fatal(err)
+	}
+	if babyColor != defaultBabyColor {
+		t.Fatalf("migrated baby color = %q, want %q", babyColor, defaultBabyColor)
+	}
+
 	var babyID int64
 	var vaccineName, vaccinatedDate, vaccineNote string
 	if err := application.db.QueryRowContext(ctx, `

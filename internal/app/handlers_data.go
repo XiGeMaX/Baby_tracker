@@ -25,7 +25,7 @@ type backupPayload struct {
 }
 
 var backupColumns = map[string][]string{
-	"babies":                    {"id", "name", "gender", "birth_date", "weight", "is_premature", "created_at"},
+	"babies":                    {"id", "name", "gender", "birth_date", "weight", "is_premature", "color", "created_at"},
 	"records":                   {"id", "baby_id", "user_id", "type", "sub_type", "amount", "duration", "color", "consistency", "temperature", "note", "timestamp", "food_unit", "created_at"},
 	"settings":                  {"id", "key", "value", "updated_at"},
 	"users":                     {"id", "username", "password_hash", "nickname", "role", "status", "created_at"},
@@ -119,7 +119,7 @@ func (a *App) backupExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := backupPayload{
-		Version:    2,
+		Version:    3,
 		ExportedAt: time.Now().Format(time.RFC3339Nano),
 		Tables:     make(map[string]backupTable, len(backupColumns)),
 	}
@@ -190,7 +190,7 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "备份版本无效")
 		return
 	}
-	if version > 2 {
+	if version > 3 {
 		writeError(w, http.StatusBadRequest, "备份版本高于当前支持版本")
 		return
 	}
@@ -261,6 +261,16 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 		if len(data.Rows) > 0 && len(data.Columns) == 0 {
 			writeError(w, http.StatusBadRequest, "备份文件缺少数据列")
 			return
+		}
+		if table == "babies" && seenColumns["color"] {
+			for _, row := range data.Rows {
+				color, colorErr := normalizeBabyColor(stringValue(row["color"]))
+				if colorErr != nil {
+					writeError(w, http.StatusBadRequest, "备份中的婴儿主题色格式无效")
+					return
+				}
+				row["color"] = color
+			}
 		}
 	}
 

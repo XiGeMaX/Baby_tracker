@@ -151,9 +151,13 @@ func TestAdminPageRendersAllCollapsibleSectionsWithSinglePrefix(t *testing.T) {
 	if !strings.Contains(body, `data-app-base="/baby-tracker"`) {
 		t.Fatal("rendered admin page is missing the base path")
 	}
+	if !strings.Contains(body, `data-baby-color="`+defaultBabyColor+`"`) {
+		t.Fatal("rendered admin page is missing the active baby color")
+	}
 	for _, asset := range []string{
 		"/baby-tracker/static/css/style.css?v=" + assetVersion,
 		"/baby-tracker/static/js/admin.js?v=" + assetVersion,
+		"/baby-tracker/static/js/baby-theme.js?v=" + assetVersion,
 	} {
 		if !strings.Contains(body, asset) {
 			t.Fatalf("rendered admin page is missing versioned asset %q", asset)

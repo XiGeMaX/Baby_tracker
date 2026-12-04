@@ -241,6 +241,7 @@
                 if (item.dataset.uiEnhanced === 'date') syncDate(item);
                 if (item.dataset.uiEnhanced === 'time') syncTime(item);
                 if (item.dataset.uiEnhanced === 'file') syncFile(item);
+                if (item.dataset.uiEnhanced === 'color') syncColor(item);
             });
         });
     }
@@ -571,6 +572,189 @@
             }
         });
         syncMultiSelect(select);
+    }
+
+    function normalizeColor(value) {
+        return window.BabyTheme?.normalize(value) || '#00e5a0';
+    }
+
+    function syncColor(input) {
+        const wrapper = input.closest('.ui-control');
+        if (!wrapper) return;
+        const trigger = wrapper.querySelector('.ui-color-trigger');
+        const value = wrapper.querySelector('.ui-control-value');
+        const preview = wrapper.querySelector('.ui-color-preview');
+        if (!trigger || !value || !preview) return;
+        const color = normalizeColor(input.value);
+        value.textContent = color.toUpperCase();
+        value.classList.remove('is-placeholder');
+        preview.style.backgroundColor = color;
+        trigger.disabled = input.disabled;
+        wrapper.classList.toggle('is-disabled', input.disabled);
+        trigger.setAttribute('aria-expanded', String(activeTrigger === trigger && !popover.hidden));
+    }
+
+    function openColor(input, trigger) {
+        const palette = [
+            '#00e5a0',
+            '#2dd4bf',
+            '#38bdf8',
+            '#60a5fa',
+            '#818cf8',
+            '#a78bfa',
+            '#f472b6',
+            '#fb7185',
+            '#fb923c',
+            '#fbbf24',
+            '#a3e635',
+            '#94a3b8',
+        ];
+        const picker = document.createElement('div');
+        picker.className = 'ui-color-picker';
+        const title = document.createElement('div');
+        title.className = 'ui-popover-title';
+        title.textContent = '宝宝主题色';
+        const grid = document.createElement('div');
+        grid.className = 'ui-color-grid';
+        grid.setAttribute('role', 'listbox');
+        grid.setAttribute('aria-label', '主题色预设');
+
+        const nativeCustom = document.createElement('input');
+        nativeCustom.type = 'color';
+        nativeCustom.className = 'ui-color-native';
+        nativeCustom.setAttribute('aria-label', '自定义主题色');
+        const hexInput = document.createElement('input');
+        hexInput.type = 'text';
+        hexInput.className = 'ui-color-hex';
+        hexInput.maxLength = 7;
+        hexInput.spellcheck = false;
+        hexInput.setAttribute('aria-label', '主题色十六进制值');
+        hexInput.inputMode = 'text';
+        hexInput.autocomplete = 'off';
+        const custom = document.createElement('label');
+        custom.className = 'ui-color-custom';
+        const customLabel = document.createElement('span');
+        customLabel.className = 'ui-color-custom-label';
+        customLabel.textContent = '自定义';
+        custom.append(nativeCustom, hexInput, customLabel);
+
+        function setPickerColor(value) {
+            const color = normalizeColor(value);
+            nativeCustom.value = color;
+            hexInput.value = color.toUpperCase();
+            grid.querySelectorAll('[data-color-value]').forEach(item => {
+                item.setAttribute('aria-selected', String(normalizeColor(item.dataset.colorValue) === color));
+            });
+            return color;
+        }
+
+        function selectColor(value) {
+            const color = setPickerColor(value);
+            setNativeValue(input, color);
+            syncColor(input);
+        }
+
+        palette.forEach(color => {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.className = 'ui-color-swatch';
+            item.dataset.colorValue = color;
+            item.style.setProperty('--ui-swatch-color', color);
+            item.setAttribute('role', 'option');
+            item.setAttribute('aria-label', `选择主题色 ${color.toUpperCase()}`);
+            item.setAttribute('title', color.toUpperCase());
+            item.addEventListener('click', () => selectColor(color));
+            grid.appendChild(item);
+        });
+        grid.addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+            const items = Array.from(grid.querySelectorAll('.ui-color-swatch'));
+            const current = items.indexOf(document.activeElement);
+            if (current < 0) return;
+            event.preventDefault();
+            const offsets = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -6, ArrowDown: 6 };
+            let next = current;
+            if (event.key === 'Home') next = 0;
+            else if (event.key === 'End') next = items.length - 1;
+            else next = Math.max(0, Math.min(items.length - 1, current + offsets[event.key]));
+            items[next]?.focus();
+        });
+
+        nativeCustom.addEventListener('input', () => selectColor(nativeCustom.value));
+        hexInput.addEventListener('input', () => {
+            const value = hexInput.value.trim();
+            if (/^#[0-9a-f]{6}$/i.test(value)) {
+                nativeCustom.value = value;
+                setNativeValue(input, value.toLowerCase());
+                syncColor(input);
+                grid.querySelectorAll('[data-color-value]').forEach(item => {
+                    item.setAttribute('aria-selected', String(item.dataset.colorValue === value.toLowerCase()));
+                });
+            }
+        });
+        hexInput.addEventListener('blur', () => {
+            setPickerColor(input.value);
+        });
+
+        const footer = document.createElement('div');
+        footer.className = 'ui-color-footer';
+        const done = document.createElement('button');
+        done.type = 'button';
+        done.className = 'ui-calendar-action';
+        done.textContent = '完成';
+        done.addEventListener('click', () => closePopover({ restoreFocus: true }));
+        footer.appendChild(done);
+
+        setPickerColor(input.value);
+        picker.append(title, grid, custom, footer);
+        openPopover(trigger, input, picker, {
+            minimumWidth: Math.max(268, trigger.getBoundingClientRect().width),
+            role: 'dialog',
+            focusTarget: grid.querySelector('[aria-selected="true"]') || grid.querySelector('button'),
+        });
+    }
+
+    function enhanceColor(input) {
+        if (!(input instanceof HTMLInputElement) || input.dataset.uiEnhanced) return;
+        if (input.type !== 'color' || !input.classList.contains('input-field') || !input.isConnected) return;
+
+        const labels = associatedLabels(input);
+        const wrapper = document.createElement('div');
+        wrapper.className = 'ui-control ui-color';
+        moveClasses(input, wrapper);
+        wrapper.dataset.uiControl = 'color';
+
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'ui-color-trigger ui-control-trigger';
+        trigger.id = input.id ? `${input.id}-trigger` : nextId('ui-color-trigger');
+        trigger.setAttribute('aria-haspopup', 'dialog');
+        trigger.setAttribute('aria-expanded', 'false');
+        applyAccessibleName(trigger, input, '选择主题色');
+
+        const preview = document.createElement('span');
+        preview.className = 'ui-color-preview';
+        preview.setAttribute('aria-hidden', 'true');
+        const value = document.createElement('span');
+        value.className = 'ui-control-value';
+        const action = document.createElement('span');
+        action.className = 'ui-color-action';
+        action.textContent = '选择';
+        trigger.append(preview, value, action);
+
+        input.dataset.uiEnhanced = 'color';
+        input.tabIndex = -1;
+        input.setAttribute('aria-hidden', 'true');
+        input.before(wrapper);
+        wrapper.append(input, trigger);
+        bindAssociatedLabels(input, trigger, labels);
+        trigger.addEventListener('click', () => {
+            if (activeTrigger === trigger && !popover.hidden) closePopover({ restoreFocus: true });
+            else openColor(input, trigger);
+        });
+        input.addEventListener('input', () => syncColor(input));
+        input.addEventListener('change', () => syncColor(input));
+        syncColor(input);
     }
 
     function pad(value) {
@@ -1359,10 +1543,12 @@
         if (root.matches?.('input[type="date"].input-field:not([data-ui-enhanced])')) enhanceDate(root);
         if (root.matches?.('input[type="time"].input-field:not([data-ui-enhanced])')) enhanceTime(root);
         if (root.matches?.('input[type="file"].input-field:not([data-ui-enhanced])')) enhanceFile(root);
+        if (root.matches?.('input[type="color"].input-field:not([data-ui-enhanced])')) enhanceColor(root);
         root.querySelectorAll('select:not([data-ui-enhanced])').forEach(enhanceSelect);
         root.querySelectorAll('input[type="date"].input-field:not([data-ui-enhanced])').forEach(enhanceDate);
         root.querySelectorAll('input[type="time"].input-field:not([data-ui-enhanced])').forEach(enhanceTime);
         root.querySelectorAll('input[type="file"].input-field:not([data-ui-enhanced])').forEach(enhanceFile);
+        root.querySelectorAll('input[type="color"].input-field:not([data-ui-enhanced])').forEach(enhanceColor);
     }
 
     const observer = new MutationObserver(records => {
@@ -1376,7 +1562,7 @@
                 if (select) queueRefresh(select);
             } else if (record.type === 'attributes') {
                 const control = record.target;
-                if (control.matches?.('select, input[type="date"], input[type="time"], input[type="file"]')) {
+                if (control.matches?.('select, input[type="date"], input[type="time"], input[type="file"], input[type="color"]')) {
                     queueRefresh(control);
                 }
             }

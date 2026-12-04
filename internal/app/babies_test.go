@@ -223,6 +223,68 @@ func TestBabyCrudPermissionsAndActiveSession(t *testing.T) {
 	})
 }
 
+func TestBabyColorCrudAndPageTheme(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+
+	createRequest := httptest.NewRequest(http.MethodPost, "/api/babies",
+		strings.NewReader(`{"name":"彩虹","gender":"female","birth_date":"2025-04-01","weight":3.4,"color":"#38BDF8"}`))
+	createRequest.Header.Set("Content-Type", "application/json")
+	createResponse := performRequest(application, createRequest, cookie)
+	if createResponse.Code != http.StatusCreated {
+		t.Fatalf("create colored baby status = %d, body = %s", createResponse.Code, createResponse.Body.String())
+	}
+	var created struct {
+		Baby map[string]any `json:"baby"`
+	}
+	if err := json.Unmarshal(createResponse.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if color := stringValue(created.Baby["color"]); color != "#38bdf8" {
+		t.Fatalf("created baby color = %q, want #38bdf8", color)
+	}
+	babyID := intValue(created.Baby["id"])
+
+	invalidCreate := httptest.NewRequest(http.MethodPost, "/api/babies",
+		strings.NewReader(`{"name":"无效颜色","color":"sky-blue"}`))
+	invalidCreate.Header.Set("Content-Type", "application/json")
+	if response := performRequest(application, invalidCreate, cookie); response.Code != http.StatusBadRequest {
+		t.Fatalf("invalid color status = %d, want %d, body = %s",
+			response.Code, http.StatusBadRequest, response.Body.String())
+	}
+
+	updateRequest := httptest.NewRequest(http.MethodPut, "/api/babies/"+strconvFormat(babyID),
+		strings.NewReader(`{"color":"#A78BFA"}`))
+	updateRequest.Header.Set("Content-Type", "application/json")
+	updateResponse := performRequest(application, updateRequest, cookie)
+	if updateResponse.Code != http.StatusOK {
+		t.Fatalf("update color status = %d, body = %s", updateResponse.Code, updateResponse.Body.String())
+	}
+	var updated struct {
+		Baby map[string]any `json:"baby"`
+	}
+	if err := json.Unmarshal(updateResponse.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if color := stringValue(updated.Baby["color"]); color != "#a78bfa" {
+		t.Fatalf("updated baby color = %q, want #a78bfa", color)
+	}
+
+	activate := performRequest(application,
+		httptest.NewRequest(http.MethodPost, "/api/babies/"+strconvFormat(babyID)+"/activate", nil), cookie)
+	if activate.Code != http.StatusOK {
+		t.Fatalf("activate colored baby status = %d, body = %s", activate.Code, activate.Body.String())
+	}
+	cookie = sessionCookieFromResponse(t, activate, cookie)
+	page := performRequest(application, httptest.NewRequest(http.MethodGet, "/trends", nil), cookie)
+	if page.Code != http.StatusOK {
+		t.Fatalf("colored baby page status = %d, body = %s", page.Code, page.Body.String())
+	}
+	if !strings.Contains(page.Body.String(), `data-baby-color="#a78bfa"`) {
+		t.Fatalf("rendered page missing active baby color: %s", page.Body.String())
+	}
+}
+
 func TestDeleteBabyCascadesBusinessDataAndSyncTargets(t *testing.T) {
 	application := newTestApp(t)
 	cookie := loginAsAdmin(t, application)
@@ -510,8 +572,18 @@ func TestMultiBabyTrendsCSVBackupAndHAStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	version, err := backupVersionNumber(backup.Version)
-	if err != nil || version != 2 {
+	if err != nil || version != 3 {
 		t.Fatalf("backup version = %v, err = %v", backup.Version, err)
+	}
+	var secondBabyColor string
+	for _, row := range backup.Tables["babies"].Rows {
+		if intValue(row["id"]) == secondBabyID {
+			secondBabyColor = stringValue(row["color"])
+			break
+		}
+	}
+	if secondBabyColor != defaultBabyColor {
+		t.Fatalf("backup second baby color = %q, want %q", secondBabyColor, defaultBabyColor)
 	}
 	for _, table := range babyScopedBackupTables {
 		foundSecondBaby := false
@@ -581,6 +653,14 @@ func TestRestoreVersionOneMapsMissingOwnershipToBackupBaby(t *testing.T) {
 	}
 	if babyID != 7 {
 		t.Fatalf("restored v1 record baby_id = %d, want 7", babyID)
+	}
+	var babyColor string
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT color FROM babies WHERE id = 7").Scan(&babyColor); err != nil {
+		t.Fatal(err)
+	}
+	if babyColor != defaultBabyColor {
+		t.Fatalf("restored v1 baby color = %q, want %q", babyColor, defaultBabyColor)
 	}
 }
 

@@ -491,7 +491,7 @@ func (a *App) registerMCPTools(server *mcp.Server, permission mcpPermission) {
 	mcp.AddTool(server, mcpReadOnlyTool(
 		"baby_tracker_get_baby",
 		"读取宝宝资料",
-		"读取宝宝姓名、性别、出生日期、体重和早产标记。省略 baby_id 时使用第一个宝宝。",
+		"读取宝宝姓名、性别、出生日期、体重、早产标记和主题色。省略 baby_id 时使用第一个宝宝。",
 	), a.mcpGetBaby)
 	mcp.AddTool(server, mcpReadOnlyTool(
 		"baby_tracker_list_babies",

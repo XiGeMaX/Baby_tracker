@@ -66,9 +66,23 @@ func (a *App) updateBaby(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	color := defaultBabyColor
+	if rawColor, ok := input["color"]; ok {
+		color, err = normalizeBabyColor(stringValue(rawColor))
+	} else {
+		var existingColor string
+		err = a.db.QueryRowContext(r.Context(), "SELECT color FROM babies WHERE id = ?", babyID).Scan(&existingColor)
+		if err == nil {
+			color, err = normalizeBabyColor(existingColor)
+		}
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "主题色必须是 #RRGGBB 格式")
+		return
+	}
 	_, err = a.db.ExecContext(r.Context(),
-		"UPDATE babies SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ? WHERE id = ?",
-		name, gender, birthDate, weight, premature, babyID)
+		"UPDATE babies SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ?, color = ? WHERE id = ?",
+		name, gender, birthDate, weight, premature, color, babyID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "更新婴儿信息失败")
 		return

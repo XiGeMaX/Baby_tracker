@@ -78,6 +78,7 @@ const BabySwitcher = {
                 this.babies = Array.isArray(data.babies) ? data.babies : [];
                 this.activeBabyId = Number(data.active_baby_id) || Number(this.babies[0]?.id) || 0;
                 document.documentElement.dataset.activeBabyId = String(this.activeBabyId);
+                window.BabyTheme?.apply(this.activeBaby()?.color);
                 this.renderAll();
                 return this.babies;
             })
@@ -197,6 +198,7 @@ const BabySwitcher = {
             const data = await api(`/api/babies/${babyId}/activate`, { method: 'POST' });
             this.activeBabyId = Number(data.active_baby_id) || babyId;
             document.documentElement.dataset.activeBabyId = String(this.activeBabyId);
+            window.BabyTheme?.apply(data.baby?.color || this.activeBaby()?.color);
             this.renderAll();
             if (restoreFocus) {
                 requestAnimationFrame(() => {

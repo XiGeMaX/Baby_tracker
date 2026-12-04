@@ -14,7 +14,7 @@ import (
 )
 
 // Bump when browser-loaded styles or scripts change so open clients fetch matching assets.
-const assetVersion = "2026-12-04.8"
+const assetVersion = "2026-12-04.10"
 
 func (a *App) basePathMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +58,16 @@ func (a *App) renderPage(w http.ResponseWriter, r *http.Request, page string, va
 	values["initial"] = userInitial(state.User)
 	values["asset_version"] = assetVersion
 	values["active_baby_id"] = state.ActiveBabyID
+	activeBabyColor := defaultBabyColor
+	if state.ActiveBabyID > 0 {
+		var storedColor string
+		if err := a.db.QueryRowContext(r.Context(), "SELECT color FROM babies WHERE id = ?", state.ActiveBabyID).Scan(&storedColor); err == nil {
+			if color, colorErr := normalizeBabyColor(storedColor); colorErr == nil {
+				activeBabyColor = color
+			}
+		}
+	}
+	values["active_baby_color"] = activeBabyColor
 	showLunar := false
 	if settings, settingsErr := a.settingsMap(r.Context()); settingsErr == nil {
 		showLunar = settings["show_lunar"] == "1"

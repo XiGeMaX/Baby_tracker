@@ -110,6 +110,12 @@ body.app-modal-open {
     overflow: hidden;
 }
 
+body.app-modal-open #fab-btn,
+body.app-modal-open #fab-menu,
+body.app-modal-open #fab-overlay {
+    display: none;
+}
+
 ::selection {
     background: color-mix(in srgb, var(--c-accent) 30%, transparent);
     color: var(--c-text-primary);
@@ -3398,7 +3404,7 @@ input[type="time"].input-field::-webkit-date-and-time-value {
 [data-theme="light"] .bg-amber-500\/15 { background: rgba(180,83,9,0.1); }
 [data-theme="light"] .text-red-400 { color: #dc2626; }
 [data-theme="light"] .hover\:bg-red-500\/10:hover { background: rgba(220,38,38,0.08); }
-[data-theme="light"] .hover\:bg-accent\/10:hover { background: rgba(5,150,105,0.08); }
+[data-theme="light"] .hover\:bg-accent\/10:hover { background: color-mix(in srgb, var(--c-accent) 9%, transparent); }
 [data-theme="light"] .hover\:bg-white\/5:hover { background: rgba(0,0,0,0.04); }
 [data-theme="light"] .hover\:bg-white/\[0\.02\]:hover { background: rgba(0,0,0,0.03); }
 
@@ -3590,7 +3596,8 @@ body [class*="text-[11px]"] {
 .ui-select-trigger,
 .ui-date-trigger,
 .ui-time-trigger,
-.ui-file-trigger {
+.ui-file-trigger,
+.ui-color-trigger {
     width: 100%;
     min-height: var(--control-height);
     border: 1px solid var(--c-border);
@@ -3625,7 +3632,8 @@ textarea.input-field {
 .ui-select-trigger:hover,
 .ui-date-trigger:hover,
 .ui-time-trigger:hover,
-.ui-file-trigger:hover {
+.ui-file-trigger:hover,
+.ui-color-trigger:hover {
     border-color: var(--c-border-hover);
 }
 
@@ -3634,7 +3642,8 @@ textarea.input-field {
 .ui-select-trigger:focus-visible,
 .ui-date-trigger:focus-visible,
 .ui-time-trigger:focus-visible,
-.ui-file-trigger:focus-visible {
+.ui-file-trigger:focus-visible,
+.ui-color-trigger:focus-visible {
     border-color: color-mix(in srgb, var(--c-accent) 62%, var(--c-border));
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-accent) 14%, transparent);
     outline: 0;
@@ -3645,7 +3654,8 @@ textarea.input-field {
 .ui-select-trigger:disabled,
 .ui-date-trigger:disabled,
 .ui-time-trigger:disabled,
-.ui-file-trigger:disabled {
+.ui-file-trigger:disabled,
+.ui-color-trigger:disabled {
     cursor: not-allowed;
     opacity: 0.58;
 }
@@ -4077,7 +4087,8 @@ input[type="number"].input-field::-webkit-outer-spin-button {
 .ui-select-trigger,
 .ui-date-trigger,
 .ui-time-trigger,
-.ui-file-trigger {
+.ui-file-trigger,
+.ui-color-trigger {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -4099,6 +4110,137 @@ input[type="number"].input-field::-webkit-outer-spin-button {
 .ui-control-value.is-placeholder,
 .ui-file-name.is-placeholder {
     color: var(--c-text-muted);
+}
+
+.ui-color-trigger {
+    justify-content: flex-start;
+    gap: 10px;
+}
+
+.ui-color-preview {
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+    border: 1px solid color-mix(in srgb, var(--c-text-primary) 18%, transparent);
+    border-radius: var(--radius-xs);
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--c-surface) 74%, transparent);
+}
+
+.ui-color-trigger .ui-control-value {
+    flex: 1 1 auto;
+    font-family: var(--font-mono);
+    font-size: var(--text-label);
+    font-variant-numeric: tabular-nums;
+}
+
+.ui-color-action {
+    flex: 0 0 auto;
+    color: var(--c-text-muted);
+    font-size: var(--text-meta);
+}
+
+.ui-color-picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+}
+
+.ui-color-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+    padding: 2px;
+}
+
+.ui-color-swatch {
+    position: relative;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid color-mix(in srgb, var(--c-text-primary) 18%, transparent);
+    border-radius: 50%;
+    background: var(--ui-swatch-color);
+    box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--c-surface) 82%, transparent);
+    cursor: pointer;
+    transition:
+        scale var(--motion-fast) var(--motion-out),
+        box-shadow var(--motion-fast) ease,
+        border-color var(--motion-fast) ease;
+}
+
+.ui-color-swatch:hover,
+.ui-color-swatch:focus-visible {
+    scale: 1.06;
+    outline: 0;
+}
+
+.ui-color-swatch[aria-selected="true"] {
+    border-color: var(--c-accent);
+    box-shadow:
+        inset 0 0 0 3px var(--c-surface),
+        0 0 0 2px var(--c-accent);
+}
+
+.ui-color-custom {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 42px;
+    padding: 4px 5px 4px 4px;
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-control);
+    background: var(--c-input-bg);
+}
+
+.ui-color-native {
+    width: 34px;
+    height: 34px;
+    padding: 2px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    cursor: pointer;
+}
+
+.ui-color-native::-webkit-color-swatch-wrapper {
+    padding: 0;
+}
+
+.ui-color-native::-webkit-color-swatch {
+    border: 0;
+    border-radius: var(--radius-xs);
+}
+
+.ui-color-hex {
+    min-width: 0;
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--c-text-primary);
+    font-family: var(--font-mono);
+    font-size: var(--text-label);
+    text-transform: uppercase;
+}
+
+.ui-color-hex:focus-visible {
+    border-color: var(--c-accent-border);
+    background: var(--c-surface);
+    outline: 0;
+}
+
+.ui-color-custom-label {
+    padding-right: 6px;
+    color: var(--c-text-muted);
+    font-size: var(--text-meta);
+    white-space: nowrap;
+}
+
+.ui-color-footer {
+    display: flex;
+    justify-content: flex-end;
 }
 
 .ui-control-chevron {
@@ -5239,8 +5381,8 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     height: 34px;
     flex: 0 0 34px;
     border-radius: 50%;
-    background: var(--c-accent-soft);
-    color: var(--c-accent);
+    background: var(--baby-row-color, var(--c-accent));
+    color: var(--baby-row-foreground, var(--c-accent-foreground));
     font-size: var(--text-label);
     font-weight: var(--weight-bold);
 }
@@ -5445,6 +5587,10 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-3);
+}
+
+.baby-editor-color-field {
+    grid-column: 1 / -1;
 }
 
 .baby-premature-option {
@@ -5717,6 +5863,10 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     }
 
     .baby-premature-option {
+        grid-column: auto;
+    }
+
+    .baby-editor-color-field {
         grid-column: auto;
     }
 }

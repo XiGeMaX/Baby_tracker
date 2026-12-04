@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-app-base="{{ app_base }}" data-active-baby-id="{{ active_baby_id }}" data-show-lunar="{% if show_lunar %}1{% else %}0{% endif %}">
+<html lang="zh-CN" data-app-base="{{ app_base }}" data-active-baby-id="{{ active_baby_id }}" data-baby-color="{{ active_baby_color }}" data-show-lunar="{% if show_lunar %}1{% else %}0{% endif %}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -35,7 +35,6 @@
             }
         }
     </script>
-    <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
     <script>
         // 主题初始化（在渲染前执行，避免闪烁）
         (function() {
@@ -43,6 +42,8 @@
             if (saved === 'light') document.documentElement.setAttribute('data-theme', 'light');
         })();
     </script>
+    <script src="/static/js/baby-theme.js?v={{ asset_version }}"></script>
+    <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
 </head>
 <body class="app-shell bg-base text-text-primary font-sans min-h-screen md:pb-0 md:pl-20">
     <a class="skip-link" href="#spa-content">跳到主要内容</a>

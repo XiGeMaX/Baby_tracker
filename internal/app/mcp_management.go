@@ -50,7 +50,7 @@ func (a *App) registerMCPFullTools(server *mcp.Server) {
 	mcp.AddTool(server, mcpWriteTool(
 		"baby_tracker_update_baby",
 		"修改宝宝资料",
-		"修改宝宝姓名、性别、出生日期、体重或早产标记。需要完全权限。",
+		"修改宝宝姓名、性别、出生日期、体重、早产标记或主题色。需要完全权限。",
 		true,
 	), a.mcpUpdateBaby)
 	mcp.AddTool(server, mcpDestructiveTool(
@@ -561,6 +561,7 @@ type mcpUpdateBabyInput struct {
 	BirthDate   *string  `json:"birth_date,omitempty" jsonschema:"出生日期，格式 YYYY-MM-DD"`
 	Weight      *float64 `json:"weight,omitempty" jsonschema:"当前体重，单位 kg"`
 	IsPremature *bool    `json:"is_premature,omitempty" jsonschema:"是否早产儿"`
+	Color       *string  `json:"color,omitempty" jsonschema:"主题色，格式 #RRGGBB"`
 }
 
 type mcpBabyUpdateOutput struct {
@@ -587,8 +588,8 @@ func (a *App) mcpUpdateBaby(ctx context.Context, _ *mcp.CallToolRequest, input m
 	if err != nil {
 		return nil, mcpBabyUpdateOutput{}, fmt.Errorf("加载宝宝资料失败: %w", err)
 	}
-	updates := make([]string, 0, 5)
-	args := make([]any, 0, 6)
+	updates := make([]string, 0, 6)
+	args := make([]any, 0, 7)
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
 		if name == "" {
@@ -623,6 +624,14 @@ func (a *App) mcpUpdateBaby(ctx context.Context, _ *mcp.CallToolRequest, input m
 	if input.IsPremature != nil {
 		updates = append(updates, "is_premature = ?")
 		args = append(args, boolInt(*input.IsPremature))
+	}
+	if input.Color != nil {
+		color, colorErr := normalizeBabyColor(*input.Color)
+		if colorErr != nil {
+			return nil, mcpBabyUpdateOutput{}, colorErr
+		}
+		updates = append(updates, "color = ?")
+		args = append(args, color)
 	}
 	if len(updates) == 0 {
 		return nil, mcpBabyUpdateOutput{Message: "没有可更新的字段", Baby: baby}, nil

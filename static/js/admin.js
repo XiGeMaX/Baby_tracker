@@ -538,6 +538,7 @@ function loadBabies() {
             if (window.BabySwitcher) {
                 BabySwitcher.babies = _adminBabies;
                 BabySwitcher.activeBabyId = _adminActiveBabyId;
+                window.BabyTheme?.apply(BabySwitcher.activeBaby()?.color);
                 BabySwitcher.renderAll();
             }
             renderBabyList();
@@ -574,6 +575,8 @@ function renderBabyList() {
         const active = id === _adminActiveBabyId;
         const birthDate = String(baby.birth_date || '').slice(0, 10);
         const weight = Number(baby.weight);
+        const color = window.BabyTheme?.normalize(baby.color) || '#00e5a0';
+        const avatarForeground = window.BabyTheme?.foreground(color) || '#081018';
         const meta = [
             birthDate || '未设置出生日期',
             Number.isFinite(weight) ? `${weight.toFixed(1)} kg` : '',
@@ -581,7 +584,7 @@ function renderBabyList() {
         ].filter(Boolean).join(' · ');
         return `
             <article class="baby-row ${active ? 'is-active' : ''}" role="listitem">
-                <span class="baby-row-avatar" aria-hidden="true">${esc(String(baby.name || '宝').slice(0, 1))}</span>
+                <span class="baby-row-avatar" style="--baby-row-color:${color};--baby-row-foreground:${avatarForeground}" aria-hidden="true">${esc(String(baby.name || '宝').slice(0, 1))}</span>
                 <div class="baby-row-copy">
                     <div class="baby-row-title-line">
                         <span class="baby-row-name">${esc(baby.name || '宝宝')}</span>
@@ -616,6 +619,7 @@ function showBabyModal(babyId = 0) {
     document.getElementById('baby-modal-birth').value = String(baby?.birth_date || getLocalDate()).slice(0, 10);
     document.getElementById('baby-modal-weight').value = baby?.weight || 3.0;
     document.getElementById('baby-modal-premature').checked = Boolean(baby?.is_premature);
+    document.getElementById('baby-modal-color').value = window.BabyTheme?.normalize(baby?.color) || '#00e5a0';
     openAppModal(modal, {
         focusSelector: '#baby-modal-name',
         onDismiss: closeBabyModal,
@@ -649,6 +653,7 @@ async function saveBaby() {
         birth_date: birthDate,
         weight,
         is_premature: document.getElementById('baby-modal-premature').checked ? 1 : 0,
+        color: document.getElementById('baby-modal-color').value,
     };
     try {
         await api(id ? `/api/babies/${id}` : '/api/babies', {

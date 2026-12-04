@@ -215,7 +215,7 @@
 | DELETE | `/api/babies/{id}` | 管理员 | 无 | `200`，`active_baby_id`、`message` |
 | POST | `/api/babies/{id}/activate` | 已审批会话 | 无 | `200`，`baby`、`active_baby_id`、`message` |
 | GET | `/api/baby` | 已审批会话 | 可选 `baby_id` | `200`，宝宝对象；兼容旧接口 |
-| PUT | `/api/baby` | 管理员 | `name`、`gender`、`birth_date`、`weight`、`is_premature` | `200`，`message`；兼容旧接口 |
+| PUT | `/api/baby` | 管理员 | `name`、`gender`、`birth_date`、`weight`、`is_premature`、`color` | `200`，`message`；兼容旧接口 |
 | GET | `/api/sync-settings` | 已审批会话 | 无 | `200`，当前源婴儿视角的同时记录配置 |
 | PUT | `/api/sync-settings` | 管理员 | `enabled`、`record_types`、`target_baby_ids` | `200`，规范化后的配置 |
 | GET | `/api/settings` | 已审批会话 | 无 | `200`，键值对象；敏感密钥已过滤 |
@@ -232,11 +232,14 @@
   "birth_date": "2026-11-01",
   "weight": 3.5,
   "is_premature": 0,
+  "color": "#00e5a0",
   "created_at": "2026-11-01 08:00:00"
 }
 ```
 
-新增或更新宝宝时缺省值分别为 `name=宝宝`、`gender=male`、`birth_date=当天`、`weight=3`、`is_premature=false`。`birth_date` 必须是有效日期，`weight` 必须在 0.5-10 kg 范围内。至少保留一个婴儿，删除最后一个返回 `400`。
+新增或更新宝宝时缺省值分别为 `name=宝宝`、`gender=male`、`birth_date=当天`、`weight=3`、`is_premature=false`、`color=#00e5a0`。`birth_date` 必须是有效日期，`weight` 必须在 0.5-10 kg 范围内，`color` 必须是 `#RRGGBB` 格式。至少保留一个婴儿，删除最后一个返回 `400`。
+
+当前婴儿的主题色由 `POST /api/babies/{id}/activate` 设置到网页会话。页面首屏和切换完成后会以该颜色覆盖全局 `--c-accent` 系列变量；前端会根据当前亮色或暗色主题自动校正对比度，但 API 保存和返回的是用户原始选择的十六进制颜色。
 
 删除婴儿会在同一事务内清理其日常记录、成长、疫苗及计划、健康随访及计划、倒数日，并从同时记录目标中移除该婴儿。删除当前婴儿时会将会话切换到剩余婴儿；其他用户持有同一失效婴儿 ID 的会话会在下一次请求自动回退到最早创建的婴儿。
 
@@ -245,7 +248,7 @@
 ```json
 {
   "babies": [
-    {"id": 1, "name": "宝宝", "gender": "male", "birth_date": "2026-11-01", "weight": 3.5, "is_premature": 0, "created_at": "2026-11-01 08:00:00"}
+    {"id": 1, "name": "宝宝", "gender": "male", "birth_date": "2026-11-01", "weight": 3.5, "is_premature": 0, "color": "#00e5a0", "created_at": "2026-11-01 08:00:00"}
   ],
   "active_baby_id": 1
 }
@@ -432,9 +435,9 @@ CSV 导出的列包含 `ID`、`婴儿`、`类型`、`子类型`、量、时长�
 }
 ```
 
-备份版本 2 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中全部婴儿业务表都带有 `baby_id`。未知表、未知列、重复列或任何插入错误都会使整次恢复失败并回滚。
+备份版本 3 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，全部婴儿业务表都带有 `baby_id`。未知表、未知列、重复列、无效主题色或任何插入错误都会使整次恢复失败并回滚。
 
-恢复版本 1 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的婴儿；备份没有婴儿表时回退到当前数据库最早创建的婴儿。版本高于 2 的备份会被拒绝。
+恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的婴儿；缺少 `color` 列的宝宝使用默认主题色。备份没有婴儿表时回退到当前数据库最早创建的婴儿。版本高于 3 的备份会被拒绝。
 
 `POST /api/data/clear` 只清除记录表，但会覆盖全部婴儿；不清除用户、设置、成长、疫苗、健康随访和倒数日数据。
 

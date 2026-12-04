@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS babies (
     gender TEXT NOT NULL DEFAULT 'male',
     birth_date TEXT NOT NULL,
     weight REAL NOT NULL DEFAULT 3.0,
+    color TEXT NOT NULL DEFAULT '#00e5a0',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS records (
@@ -175,6 +176,7 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 		def    string
 	}{
 		{"babies", "is_premature", "INTEGER DEFAULT 0"},
+		{"babies", "color", "TEXT NOT NULL DEFAULT '#00e5a0'"},
 		{"records", "food_unit", "TEXT DEFAULT ''"},
 		{"quick_buttons", "food_unit", "TEXT DEFAULT ''"},
 		{"weight_logs", "height", "REAL"},
@@ -185,14 +187,17 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 			return err
 		}
 	}
+	if err := normalizeStoredBabyColors(ctx, a.db); err != nil {
+		return err
+	}
 	var babyCount int
 	if err := a.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM babies").Scan(&babyCount); err != nil {
 		return fmt.Errorf("count babies: %w", err)
 	}
 	if babyCount == 0 {
 		_, err := a.db.ExecContext(ctx,
-			"INSERT INTO babies (name, gender, birth_date, weight) VALUES ('宝宝', 'male', ?, 3.0)",
-			today().Format("2006-01-02"),
+			"INSERT INTO babies (name, gender, birth_date, weight, color) VALUES ('宝宝', 'male', ?, 3.0, ?)",
+			today().Format("2006-01-02"), defaultBabyColor,
 		)
 		if err != nil {
 			return fmt.Errorf("insert default baby: %w", err)
@@ -291,6 +296,45 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 			if err := a.markAdminPasswordInitialized(ctx); err != nil {
 				return fmt.Errorf("mark migrated admin password initialized: %w", err)
 			}
+		}
+	}
+	return nil
+}
+
+func normalizeStoredBabyColors(ctx context.Context, db *sql.DB) error {
+	type babyColorRow struct {
+		id    int64
+		color string
+	}
+	rows, err := db.QueryContext(ctx, "SELECT id, COALESCE(color, '') FROM babies")
+	if err != nil {
+		return fmt.Errorf("inspect baby colors: %w", err)
+	}
+	updates := make([]babyColorRow, 0)
+	for rows.Next() {
+		var row babyColorRow
+		if err := rows.Scan(&row.id, &row.color); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan baby color: %w", err)
+		}
+		normalized, normalizeErr := normalizeBabyColor(row.color)
+		if normalizeErr != nil || normalized != row.color {
+			row.color = normalized
+			if normalizeErr != nil {
+				row.color = defaultBabyColor
+			}
+			updates = append(updates, row)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close baby colors: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate baby colors: %w", err)
+	}
+	for _, row := range updates {
+		if _, err := db.ExecContext(ctx, "UPDATE babies SET color = ? WHERE id = ?", row.color, row.id); err != nil {
+			return fmt.Errorf("normalize baby color %d: %w", row.id, err)
 		}
 	}
 	return nil

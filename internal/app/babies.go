@@ -7,12 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-const syncSettingsKey = "sync_settings"
+const (
+	syncSettingsKey  = "sync_settings"
+	defaultBabyColor = "#00e5a0"
+)
+
+var babyColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 var syncRecordTypes = map[string]bool{
 	"feed":       true,
@@ -117,6 +123,17 @@ func parseBabyID(value string) (int64, error) {
 	return id, nil
 }
 
+func normalizeBabyColor(value string) (string, error) {
+	color := strings.TrimSpace(value)
+	if color == "" {
+		return defaultBabyColor, nil
+	}
+	if !babyColorPattern.MatchString(color) {
+		return "", errors.New("主题色必须是 #RRGGBB 格式")
+	}
+	return strings.ToLower(color), nil
+}
+
 func (a *App) requestScopedBabyID(r *http.Request) (int64, error) {
 	id, err := parseBabyID(r.URL.Query().Get("baby_id"))
 	if err != nil {
@@ -160,12 +177,17 @@ func normalizeBabyInput(input map[string]any) (map[string]any, error) {
 	if boolValue(input["is_premature"]) {
 		premature = 1
 	}
+	color, err := normalizeBabyColor(stringValue(input["color"]))
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"name":         name,
 		"gender":       gender,
 		"birth_date":   birthDate,
 		"weight":       weight,
 		"is_premature": premature,
+		"color":        color,
 	}, nil
 }
 
@@ -204,9 +226,9 @@ func (a *App) createBaby(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.db.ExecContext(r.Context(),
-		`INSERT INTO babies (name, gender, birth_date, weight, is_premature)
-		 VALUES (?, ?, ?, ?, ?)`,
-		baby["name"], baby["gender"], baby["birth_date"], baby["weight"], baby["is_premature"],
+		`INSERT INTO babies (name, gender, birth_date, weight, is_premature, color)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		baby["name"], baby["gender"], baby["birth_date"], baby["weight"], baby["is_premature"], baby["color"],
 	)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "添加婴儿失败")
@@ -258,9 +280,9 @@ func (a *App) updateBabyByID(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := a.db.ExecContext(r.Context(),
 		`UPDATE babies
-		 SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ?
+		 SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ?, color = ?
 		 WHERE id = ?`,
-		baby["name"], baby["gender"], baby["birth_date"], baby["weight"], baby["is_premature"], id,
+		baby["name"], baby["gender"], baby["birth_date"], baby["weight"], baby["is_premature"], baby["color"], id,
 	); err != nil {
 		writeError(w, http.StatusInternalServerError, "更新婴儿信息失败")
 		return
