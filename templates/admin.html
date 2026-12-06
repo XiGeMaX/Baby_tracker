@@ -11,10 +11,6 @@
                 <span class="baby-switcher-indicator" aria-hidden="true"></span>
                 <span class="baby-switcher-loading" data-baby-loading aria-live="polite">加载中</span>
             </div>
-            <a href="/" class="btn-secondary text-text-muted hover:text-text-secondary transition-colors text-sm flex items-center gap-1">
-                <i data-lucide="arrow-left" class="w-4 h-4"></i>
-                返回
-            </a>
         </div>
     </div>
 
@@ -227,7 +223,7 @@
                             <div class="baby-sync-header">
                                 <div>
                                     <h3 id="sync-settings-title" class="baby-sync-title">一键同时记录</h3>
-                                    <p id="sync-settings-status" class="baby-sync-status">仅新增记录会同步，后续编辑和删除互不联动</p>
+                                    <p id="sync-settings-status" class="baby-sync-status">新增记录会同步到目标婴儿，可按需开启编辑和删除联动</p>
                                 </div>
                                 <button id="sync-settings-toggle" type="button" class="admin-switch" role="switch"
                                         aria-checked="false" aria-label="开启一键同时记录" onclick="toggleSyncSettings()">
@@ -258,8 +254,34 @@
                                             <option value="">加载中</option>
                                         </select>
                                     </div>
+                                    <div class="baby-sync-behaviors" role="group" aria-label="联动操作">
+                                        <div class="baby-sync-behavior">
+                                            <div class="baby-sync-behavior-copy">
+                                                <span class="baby-sync-behavior-title">同步编辑</span>
+                                                <span class="baby-sync-behavior-description">修改任一同步副本时，其他婴儿的副本一起更新</span>
+                                            </div>
+                                            <button id="sync-edit-toggle" type="button" class="admin-switch" role="switch"
+                                                    aria-checked="false" aria-label="同步编辑"
+                                                    onclick="toggleSyncEditSetting()">
+                                                <i data-lucide="pencil" class="admin-switch-icon" aria-hidden="true"></i>
+                                                <span class="admin-switch-thumb" aria-hidden="true"></span>
+                                            </button>
+                                        </div>
+                                        <div class="baby-sync-behavior">
+                                            <div class="baby-sync-behavior-copy">
+                                                <span class="baby-sync-behavior-title">同步删除</span>
+                                                <span class="baby-sync-behavior-description">删除任一同步副本时，整组记录一起移除</span>
+                                            </div>
+                                            <button id="sync-delete-toggle" type="button" class="admin-switch" role="switch"
+                                                    aria-checked="false" aria-label="同步删除"
+                                                    onclick="toggleSyncDeleteSetting()">
+                                                <i data-lucide="trash-2" class="admin-switch-icon" aria-hidden="true"></i>
+                                                <span class="admin-switch-thumb" aria-hidden="true"></span>
+                                            </button>
+                                        </div>
+                                    </div>
                                     <div class="baby-sync-actions">
-                                        <span class="baby-sync-note">源婴儿始终记录，目标婴儿收到独立副本</span>
+                                        <span class="baby-sync-note">源婴儿始终记录，目标婴儿收到可联动的独立副本</span>
                                         <div class="baby-sync-action-buttons">
                                             <button type="button" class="btn-danger text-xs" onclick="deleteSyncSettings()">删除同步规则</button>
                                             <button type="button" class="btn-primary text-xs" onclick="saveSyncSettings()">保存并开启</button>

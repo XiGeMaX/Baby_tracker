@@ -181,7 +181,7 @@
 
 记录类型 `type` 固定为 `feed`、`excrete`、`symptom` 或 `supplement`。`sub_type` 是具体业务分类，例如 `formula`、`breast_left`、`urine`、`stool`、`solid_food`。
 
-创建入口只同步新增记录。源婴儿始终写入；配置的目标婴儿获得独立副本，之后编辑或删除任一副本不会联动。
+记录新增联动由当前“一键同时记录”配置控制。源婴儿始终写入；配置的目标婴儿获得带同一 `sync_group_id` 的副本，后续编辑或删除是否联动取决于同步设置。
 
 ## 记录 API
 
@@ -189,6 +189,7 @@
 |---|---|---|---|---|
 | GET | `/api/records/dates` | 已审批会话 | 可选 `page`、`pageSize` | `200`，分页 `YYYY-MM-DD` 列表 |
 | GET | `/api/records/today` | 已审批会话 | 可选 `date`、`baby_id` | `200`，指定日期的摘要 |
+| GET | `/api/records/recent` | 已审批会话 | 可选 `baby_id`、`limit`、`offset` | `200`，最近记录分页；`limit` 默认 10、最大 50 |
 | GET | `/api/records/{id}` | 已审批会话 | 无 | `200`，记录对象 |
 | GET | `/api/records` | 已审批会话 | 可选 `date`、`type`、`page`、`pageSize` | `200`，分页记录列表 |
 | POST | `/api/records` | 已审批会话 | 记录字段、可选 `baby_id` 查询参数 | `201`，今日摘要、`record_id`，同步时含 `synced_baby_ids`、`synced_record_ids` |
@@ -219,6 +220,20 @@
 创建记录时 `type`、`sub_type` 必填；可选 `amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`、`_date`。`amount` 必须在 0-100000 之间，`duration` 必须在 0-1440 分钟之间，`temperature` 必须在 30-45 摄氏度之间。`timestamp` 必须为 `YYYY-MM-DD HH:MM:SS`，为空时使用服务器当前时间；`_date` 只决定响应中刷新哪一天的摘要，不写入记录。`synced_baby_ids` 是本次获得副本的目标婴儿，`synced_record_ids` 与目标顺序一一对应；未同步时省略这两个字段。
 
 更新记录只修改提交的 `type`、`sub_type`、`amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`。`timestamp` 一旦提交就不能为空。`PUT /api/records/{id}` 保留为已弃用兼容别名，新客户端应使用 `PATCH`。
+
+最近记录分页响应：
+
+```json
+{
+  "data": [],
+  "limit": 10,
+  "offset": 0,
+  "total": 50,
+  "has_more": true
+}
+```
+
+`GET /api/records/recent` 按 `timestamp DESC, id DESC` 返回当前婴儿的记录。`offset` 为非负整数；`total` 最多为 50，超过 50 条记录时只分页返回前 50 条。首页“最近记录”初始加载 10 条，滚动触底后追加下一批，最多展示 50 条。
 
 今日摘要：
 
@@ -251,7 +266,7 @@
 }
 ```
 
-`recent_records` 返回最近 5 条记录。`quick_buttons` 返回当前用户可用的启用按钮。
+`recent_records` 仍返回最近 5 条记录，供摘要类客户端使用。`quick_buttons` 返回当前用户可用的启用按钮。
 
 ## 宝宝与设置 API
 
@@ -265,7 +280,7 @@
 | GET | `/api/baby` | 已审批会话 | 可选 `baby_id` | `200`，宝宝对象；兼容旧接口 |
 | PATCH | `/api/baby` | 管理员 | `name`、`gender`、`birth_date`、`weight`、`is_premature`、`color` | `200`，`message`；兼容旧接口 |
 | GET | `/api/sync-settings` | 已审批会话 | 无 | `200`，当前源婴儿视角的同时记录配置 |
-| PATCH | `/api/sync-settings` | 管理员 | `enabled`、`record_types`、`target_baby_ids` 的部分集合 | `200`，规范化后的配置 |
+| PATCH | `/api/sync-settings` | 管理员 | `enabled`、`sync_edits`、`sync_deletes`、`record_types`、`target_baby_ids` 的部分集合 | `200`，规范化后的配置 |
 | GET | `/api/settings` | 已审批会话 | 无 | `200`，键值对象；敏感密钥已过滤 |
 | PATCH | `/api/settings` | 管理员；已审批用户仅可改 `show_lunar` | 非敏感设置键值对象 | `200`，`message` |
 | GET | `/api/milk-estimate` | 已审批会话 | 可选 `baby_id` | `200`，奶量估算对象 |
@@ -318,17 +333,20 @@
 ```json
 {
   "enabled": true,
+  "sync_edits": true,
+  "sync_deletes": true,
   "record_types": ["feed", "excrete", "supplement", "symptom", "vaccine"],
   "target_baby_ids": [2, 3]
 }
 ```
 
+- `sync_edits` 控制修改任一同步副本时是否更新整组记录；`sync_deletes` 控制删除任一同步副本时是否删除整组记录。
 - `record_types` 仅允许 `feed`、`excrete`、`supplement`、`symptom`、`vaccine`，保存时去重并按固定顺序返回。
 - `target_baby_ids` 保存时去重、排序、自动排除当前源婴儿并校验每个目标存在。
 - `PATCH /api/sync-settings` 只修改提交的字段；`PUT /api/sync-settings` 继续作为完整配置的兼容别名。
 - `enabled=true` 时至少需要一个记录类型和一个有效目标，否则返回 `422 VALIDATION_ERROR`。
 - `GET /api/sync-settings` 按当前源婴儿过滤目标；若切换后没有剩余目标，返回 `enabled=false` 和空目标列表，但不会改写已存储配置。
-- 同步只覆盖网页手动记录、快速按钮、网页疫苗记录、HA 和 MCP 的新增入口；只新增，不联动后续编辑或删除。
+- 新增联动覆盖网页手动记录、快速按钮、网页疫苗记录、HA 和 MCP 的新增入口。`sync_edits` 和 `sync_deletes` 只对建立于同一同步分组内的网页、MCP 记录和疫苗生效；旧记录或独立记录不会按内容猜测关联。
 
 `GET /api/settings` 不返回 `ha_api_key` 和 `mcp_api_key`。设置写入使用显式 allowlist，不接受敏感密钥；MCP 开关与权限必须使用 `/api/mcp/config`，HA 与 MCP 密钥必须使用各自的 `/api/*/api-key` 接口。管理员可更新全部非敏感设置；已审批普通用户只能更新 `show_lunar`，提交管理员专属设置返回 `403`，未知设置键返回 `422 VALIDATION_ERROR`。
 
@@ -487,20 +505,20 @@ CSV 导出的列包含 `ID`、`婴儿`、`类型`、`子类型`、量、时长�
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "exported_at": "2026-11-23T10:00:00.123456+08:00",
   "tables": {
     "records": {
-      "columns": ["id", "baby_id", "user_id", "type", "sub_type"],
+      "columns": ["id", "baby_id", "sync_group_id", "user_id", "type", "sub_type"],
       "rows": []
     }
   }
 }
 ```
 
-备份版本 4 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，`users` 包含 `session_version`，全部婴儿业务表都带有 `baby_id`。未知表、未知列、重复列、无效主题色或任何插入错误都会使整次恢复失败并回滚。
+备份版本 5 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，`users` 包含 `session_version`，记录和疫苗表包含 `sync_group_id`，全部婴儿业务表都带有 `baby_id`。未知表、未知列、重复列、无效主题色或任何插入错误都会使整次恢复失败并回滚。
 
-恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的婴儿；缺少 `color` 列的宝宝使用默认主题色。恢复版本 3 或更早备份时，缺少 `session_version` 的用户会获得新的失效版本，恢复操作会刷新当前管理员 Cookie，其他旧网页会话必须重新登录。备份没有婴儿表时回退到当前数据库最早创建的婴儿。版本高于 4 的备份会被拒绝。
+恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的婴儿；缺少 `color` 列的宝宝使用默认主题色。恢复版本 3 或更早备份时，缺少 `session_version` 的用户会获得新的失效版本，恢复操作会刷新当前管理员 Cookie，其他旧网页会话必须重新登录。备份没有婴儿表时回退到当前数据库最早创建的婴儿。版本高于 5 的备份会被拒绝。
 
 `POST /api/data/clear` 只清除记录表，但会覆盖全部婴儿；不清除用户、设置、成长、疫苗、健康随访和倒数日数据。
 

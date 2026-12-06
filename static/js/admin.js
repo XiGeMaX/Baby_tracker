@@ -529,8 +529,8 @@ async function addButton() {
 let _adminBabies = [];
 let _adminActiveBabyId = 0;
 let _adminBabiesLoadPromise = null;
-let _syncSettings = { enabled: false, record_types: [], target_baby_ids: [] };
-let _persistedSyncSettings = { enabled: false, record_types: [], target_baby_ids: [] };
+let _syncSettings = { enabled: false, sync_edits: false, sync_deletes: false, record_types: [], target_baby_ids: [] };
+let _persistedSyncSettings = { enabled: false, sync_edits: false, sync_deletes: false, record_types: [], target_baby_ids: [] };
 let _syncSettingsBusy = false;
 
 function loadBabies() {
@@ -749,6 +749,8 @@ function applySyncSettings(settings, { revealEditor = false } = {}) {
     const editorWasOpen = Boolean(editor && !editor.hidden && editor.open);
     _syncSettings = {
         enabled: Boolean(settings?.enabled),
+        sync_edits: Boolean(settings?.sync_edits),
+        sync_deletes: Boolean(settings?.sync_deletes),
         record_types: Array.isArray(settings?.record_types) ? settings.record_types.map(String) : [],
         target_baby_ids: Array.isArray(settings?.target_baby_ids)
             ? [...new Set(settings.target_baby_ids
@@ -758,6 +760,8 @@ function applySyncSettings(settings, { revealEditor = false } = {}) {
     };
     _persistedSyncSettings = {
         enabled: _syncSettings.enabled,
+        sync_edits: _syncSettings.sync_edits,
+        sync_deletes: _syncSettings.sync_deletes,
         record_types: [..._syncSettings.record_types],
         target_baby_ids: [..._syncSettings.target_baby_ids],
     };
@@ -784,6 +788,8 @@ function updateSyncSettingsUI() {
     const options = document.getElementById('sync-settings-options');
     const status = document.getElementById('sync-settings-status');
     const editorSummary = document.getElementById('sync-settings-editor-summary');
+    const editToggle = document.getElementById('sync-edit-toggle');
+    const deleteToggle = document.getElementById('sync-delete-toggle');
     const enabled = multiBaby && Boolean(_syncSettings.enabled);
     if (toggle) {
         toggle.setAttribute('aria-checked', String(enabled));
@@ -801,6 +807,16 @@ function updateSyncSettingsUI() {
             control.disabled = !enabled || _syncSettingsBusy;
         });
     }
+    for (const [toggle, checked, label] of [
+        [editToggle, _syncSettings.sync_edits, '同步编辑'],
+        [deleteToggle, _syncSettings.sync_deletes, '同步删除'],
+    ]) {
+        if (!toggle) continue;
+        const active = enabled && Boolean(checked);
+        toggle.setAttribute('aria-checked', String(active));
+        toggle.setAttribute('aria-disabled', String(!enabled || _syncSettingsBusy));
+        toggle.setAttribute('aria-label', active ? `关闭${label}` : `开启${label}`);
+    }
     if (editorSummary) {
         editorSummary.textContent = enabled
             ? `${_syncSettings.record_types.length} 个项目 · ${_syncSettings.target_baby_ids.length} 个目标`
@@ -811,11 +827,16 @@ function updateSyncSettingsUI() {
             status.textContent = '添加第二个婴儿后可配置同时记录';
         } else if (enabled) {
             const count = _syncSettings.target_baby_ids.length;
+            const actions = [
+                '新增',
+                _syncSettings.sync_edits ? '编辑' : '',
+                _syncSettings.sync_deletes ? '删除' : '',
+            ].filter(Boolean).join('、');
             status.textContent = _persistedSyncSettings.enabled
-                ? `已开启，将新增记录同步到 ${count} 个目标婴儿`
-                : `待保存，确认项目和 ${count} 个目标婴儿后开启`;
+                ? `已开启，${actions}将同步到 ${count} 个目标婴儿`
+                : `待保存，确认联动方式和 ${count} 个目标婴儿后开启`;
         } else {
-            status.textContent = '关闭时不会展开配置；开启后可编辑或删除同步规则';
+            status.textContent = '新增记录会同步到目标婴儿，可按需开启编辑和删除联动';
         }
     }
 }
@@ -829,9 +850,23 @@ function selectedSyncSettings(enabled = _syncSettings.enabled) {
         .filter(Boolean);
     return {
         enabled: Boolean(enabled),
+        sync_edits: Boolean(_syncSettings.sync_edits),
+        sync_deletes: Boolean(_syncSettings.sync_deletes),
         record_types: recordTypes,
         target_baby_ids: targetBabyIDs,
     };
+}
+
+function toggleSyncEditSetting() {
+    if (_syncSettingsBusy || _adminBabies.length <= 1 || !_syncSettings.enabled) return;
+    _syncSettings.sync_edits = !_syncSettings.sync_edits;
+    updateSyncSettingsUI();
+}
+
+function toggleSyncDeleteSetting() {
+    if (_syncSettingsBusy || _adminBabies.length <= 1 || !_syncSettings.enabled) return;
+    _syncSettings.sync_deletes = !_syncSettings.sync_deletes;
+    updateSyncSettingsUI();
 }
 
 function focusSyncEditor() {
@@ -907,6 +942,8 @@ async function deleteSyncSettings() {
     })) return;
     const deleted = await persistSyncSettings({
         enabled: false,
+        sync_edits: false,
+        sync_deletes: false,
         record_types: [],
         target_baby_ids: [],
     }, {

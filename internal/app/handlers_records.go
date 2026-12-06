@@ -12,6 +12,19 @@ import (
 	"time"
 )
 
+const (
+	recentRecordsDefaultLimit = 10
+	recentRecordsMax          = 50
+)
+
+type recentRecordsResponse struct {
+	Data    []recordDTO `json:"data"`
+	Limit   int         `json:"limit"`
+	Offset  int         `json:"offset"`
+	Total   int         `json:"total"`
+	HasMore bool        `json:"has_more"`
+}
+
 func apiUser(r *http.Request) map[string]any {
 	state := requestStateFrom(r.Context())
 	if state == nil {
@@ -511,6 +524,72 @@ func (a *App) getRecords(w http.ResponseWriter, r *http.Request) {
 	writePaginated(w, rows, total, page, pageSize)
 }
 
+func (a *App) getRecentRecords(w http.ResponseWriter, r *http.Request) {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	limit := recentRecordsDefaultLimit
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || parsed < 1 || parsed > recentRecordsMax {
+			writeValidationError(w, fmt.Sprintf("limit 必须是 1 到 %d 的整数", recentRecordsMax), nil)
+			return
+		}
+		limit = parsed
+	}
+	offset := 0
+	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+		parsed, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || parsed < 0 {
+			writeValidationError(w, "offset 必须是非负整数", nil)
+			return
+		}
+		offset = parsed
+	}
+
+	storedTotal, err := a.countRows(r.Context(),
+		"SELECT COUNT(*) FROM records WHERE baby_id = ?", babyID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载最近记录失败")
+		return
+	}
+	total := storedTotal
+	if total > recentRecordsMax {
+		total = recentRecordsMax
+	}
+	if offset >= total {
+		writeJSON(w, http.StatusOK, recentRecordsResponse{
+			Data:   []recordDTO{},
+			Limit:  limit,
+			Offset: offset,
+			Total:  total,
+		})
+		return
+	}
+	if remaining := total - offset; limit > remaining {
+		limit = remaining
+	}
+
+	rows, err := a.queryRecordDTOs(r.Context(),
+		"SELECT "+recordSelectColumns+
+			" FROM records WHERE baby_id = ? ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
+		babyID, limit, offset)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载最近记录失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, recentRecordsResponse{
+		Data:    rows,
+		Limit:   limit,
+		Offset:  offset,
+		Total:   total,
+		HasMore: offset+len(rows) < total,
+	})
+}
+
 func (a *App) createRecord(w http.ResponseWriter, r *http.Request) {
 	user := apiUser(r)
 	if !isApproved(user) {
@@ -594,21 +673,13 @@ func (a *App) updateRecord(w http.ResponseWriter, r *http.Request) {
 		writeValidationError(w, err.Error(), nil)
 		return
 	}
-	result, err := a.db.ExecContext(r.Context(), `
-		UPDATE records
-		SET type = ?, sub_type = ?, amount = ?, duration = ?, color = ?, consistency = ?,
-		    temperature = ?, note = ?, timestamp = ?, food_unit = ?
-		WHERE id = ? AND baby_id = ?`,
-		values.Type, values.SubType, values.Amount, values.Duration, values.Color,
-		values.Consistency, values.Temperature, values.Note, values.Timestamp,
-		values.FoodUnit, id, babyID,
-	)
+	affected, err := a.updateRecordSynced(r.Context(), id, babyID, existing.Type, values)
 	if err != nil {
+		if isNoRows(err) {
+			writeError(w, http.StatusNotFound, "记录不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "更新记录失败")
-		return
-	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
-		writeError(w, http.StatusNotFound, "记录不存在")
 		return
 	}
 	a.addLog(r.Context(), user, "编辑记录", "record", id, recordChangesFromValues(existing, values))
@@ -622,6 +693,9 @@ func (a *App) updateRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	summary["message"] = "已更新"
+	if affected > 1 {
+		summary["synced_record_count"] = affected - 1
+	}
 	writeJSON(w, http.StatusOK, summary)
 }
 
@@ -654,14 +728,13 @@ func (a *App) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载记录失败")
 		return
 	}
-	result, err := a.db.ExecContext(r.Context(),
-		"DELETE FROM records WHERE id = ? AND baby_id = ?", id, babyID)
+	affected, err := a.deleteRecordSynced(r.Context(), id, babyID, existing.Type)
 	if err != nil {
+		if isNoRows(err) {
+			writeError(w, http.StatusNotFound, "记录不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "删除记录失败")
-		return
-	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
-		writeError(w, http.StatusNotFound, "记录不存在")
 		return
 	}
 	a.addLog(r.Context(), user, "删除记录", "record", id,
@@ -673,6 +746,9 @@ func (a *App) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	summary["message"] = "已删除"
+	if affected > 1 {
+		summary["synced_record_count"] = affected - 1
+	}
 	writeJSON(w, http.StatusOK, summary)
 }
 

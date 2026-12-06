@@ -308,6 +308,7 @@ func TestAPIReadEndpointsRequireAuthentication(t *testing.T) {
 		"/api/quick-buttons",
 		"/api/records/dates",
 		"/api/records/today",
+		"/api/records/recent",
 		"/api/records/1",
 		"/api/records",
 		"/api/baby",

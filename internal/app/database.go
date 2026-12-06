@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS babies (
 CREATE TABLE IF NOT EXISTS records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     baby_id INTEGER NOT NULL DEFAULT 1,
+    sync_group_id INTEGER NOT NULL DEFAULT 0,
     user_id INTEGER,
     type TEXT NOT NULL,
     sub_type TEXT NOT NULL,
@@ -87,6 +88,7 @@ CREATE TABLE IF NOT EXISTS weight_logs (
 CREATE TABLE IF NOT EXISTS vaccine_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     baby_id INTEGER NOT NULL DEFAULT 1,
+    sync_group_id INTEGER NOT NULL DEFAULT 0,
     vaccine_name TEXT NOT NULL,
     dose_index INTEGER NOT NULL,
     vaccinated_date TEXT NOT NULL,
@@ -202,6 +204,8 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 		{"records", "baby_id", "INTEGER NOT NULL DEFAULT 1"},
 		{"weight_logs", "baby_id", "INTEGER NOT NULL DEFAULT 1"},
 		{"users", "session_version", "INTEGER NOT NULL DEFAULT 1"},
+		{"records", "sync_group_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"vaccine_records", "sync_group_id", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := ensureColumn(ctx, a.db, migration.table, migration.column, migration.def); err != nil {
 			return err
@@ -231,6 +235,18 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 	}
 	if err := a.rewriteLegacyCheckTables(ctx); err != nil {
 		return err
+	}
+	for _, migration := range []struct {
+		table  string
+		column string
+		def    string
+	}{
+		{"records", "sync_group_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"vaccine_records", "sync_group_id", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := ensureColumn(ctx, a.db, migration.table, migration.column, migration.def); err != nil {
+			return err
+		}
 	}
 	if err := normalizeLegacyBabyOwnership(ctx, a.db); err != nil {
 		return err
@@ -835,8 +851,12 @@ func ensureBabyScopedIndexes(ctx context.Context, db *sql.DB) error {
 			ON records(baby_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_records_baby_timestamp
 			ON records(baby_id, timestamp)`,
+		`CREATE INDEX IF NOT EXISTS idx_records_sync_group
+			ON records(sync_group_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_weight_logs_baby_date
 			ON weight_logs(baby_id, recorded_date, id)`,
+		`CREATE INDEX IF NOT EXISTS idx_vaccine_records_sync_group
+			ON vaccine_records(sync_group_id)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_vaccine_records_baby_dose
 			ON vaccine_records(baby_id, vaccine_name, dose_index)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS uq_vaccine_overrides_baby_dose
@@ -889,6 +909,7 @@ func (a *App) rewriteLegacyCheckTables(ctx context.Context) error {
 			_, txErr = tx.ExecContext(ctx, `CREATE TABLE records (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				baby_id INTEGER NOT NULL DEFAULT 1,
+				sync_group_id INTEGER NOT NULL DEFAULT 0,
 				user_id INTEGER,
 				type TEXT NOT NULL,
 				sub_type TEXT NOT NULL,
@@ -905,8 +926,8 @@ func (a *App) rewriteLegacyCheckTables(ctx context.Context) error {
 		}
 		if txErr == nil {
 			_, txErr = tx.ExecContext(ctx, `INSERT INTO records
-				(id,baby_id,user_id,type,sub_type,amount,duration,color,consistency,temperature,note,timestamp,food_unit,created_at)
-				SELECT id,baby_id,user_id,type,sub_type,amount,duration,color,consistency,temperature,note,timestamp,food_unit,created_at
+				(id,baby_id,sync_group_id,user_id,type,sub_type,amount,duration,color,consistency,temperature,note,timestamp,food_unit,created_at)
+				SELECT id,baby_id,sync_group_id,user_id,type,sub_type,amount,duration,color,consistency,temperature,note,timestamp,food_unit,created_at
 				FROM _records_old`)
 		}
 		if txErr == nil {

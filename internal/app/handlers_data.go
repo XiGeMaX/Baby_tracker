@@ -25,16 +25,16 @@ type backupPayload struct {
 	Tables     map[string]backupTable `json:"tables"`
 }
 
-const currentBackupVersion = 4
+const currentBackupVersion = 5
 
 var backupColumns = map[string][]string{
 	"babies":                    {"id", "name", "gender", "birth_date", "weight", "is_premature", "color", "created_at"},
-	"records":                   {"id", "baby_id", "user_id", "type", "sub_type", "amount", "duration", "color", "consistency", "temperature", "note", "timestamp", "food_unit", "created_at"},
+	"records":                   {"id", "baby_id", "sync_group_id", "user_id", "type", "sub_type", "amount", "duration", "color", "consistency", "temperature", "note", "timestamp", "food_unit", "created_at"},
 	"settings":                  {"id", "key", "value", "updated_at"},
 	"users":                     {"id", "username", "password_hash", "nickname", "role", "status", "session_version", "created_at"},
 	"quick_buttons":             {"id", "type", "sub_type", "label", "amount", "sort_order", "is_active", "food_unit", "created_at"},
 	"weight_logs":               {"id", "baby_id", "weight", "height", "recorded_date", "note", "created_at"},
-	"vaccine_records":           {"id", "baby_id", "vaccine_name", "dose_index", "vaccinated_date", "note", "created_at"},
+	"vaccine_records":           {"id", "baby_id", "sync_group_id", "vaccine_name", "dose_index", "vaccinated_date", "note", "created_at"},
 	"vaccine_plan_overrides":    {"baby_id", "vaccine_name", "dose_index", "custom_due_date"},
 	"vaccine_plan_deleted":      {"baby_id", "vaccine_name", "dose_index"},
 	"vaccine_custom_plans":      {"id", "baby_id", "vaccine_name", "dose_index", "due_date", "note", "created_at"},

@@ -38,6 +38,7 @@ func (a *App) registerRoutes() {
 
 	a.mux.HandleFunc("GET /api/records/dates", a.recordDates)
 	a.mux.HandleFunc("GET /api/records/today", a.todaySummary)
+	a.mux.HandleFunc("GET /api/records/recent", a.getRecentRecords)
 	a.mux.HandleFunc("GET /api/records/{id}", a.getRecord)
 	a.mux.HandleFunc("GET /api/records", a.getRecords)
 	a.mux.HandleFunc("POST /api/records", a.createRecord)

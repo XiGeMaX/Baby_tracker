@@ -1,6 +1,6 @@
 # Baby Tracker MCP 功能与权限说明
 
-本文适用于 Baby Tracker `1.10.0`，说明 MCP 三档权限、工具范围、数据边界和管理页配置方式。
+本文适用于 Baby Tracker `1.11.0`，说明 MCP 三档权限、工具范围、数据边界和管理页配置方式。
 
 MCP 默认关闭。管理员需要先在“管理 > 管理配置 > MCP 服务”中启用服务并生成独立 API Key。
 
@@ -153,14 +153,14 @@ MCP 只有在以下条件同时满足时才可访问：
 | 接口 | 所需权限 | 用途 |
 | --- | --- | --- |
 | `GET /api/mcp/config` | 管理员网页会话 | 查看开关、权限档位、数据范围和风险提示 |
-| `PUT /api/mcp/config` | 管理员网页会话 | 修改开关或权限档位 |
+| `PATCH /api/mcp/config` | 管理员网页会话 | 修改开关或权限档位；仅修改提交的字段 |
 | `GET /api/mcp/api-key` | 管理员网页会话 | 查看当前 MCP API Key |
 | `POST /api/mcp/api-key` | 管理员网页会话 | 生成或轮换 MCP API Key |
 | `POST /mcp` | MCP Bearer API Key | MCP Streamable HTTP 入口 |
 | `GET /mcp` | MCP Bearer API Key | MCP Streamable HTTP 入口 |
 | `DELETE /mcp` | MCP Bearer API Key | MCP Streamable HTTP 会话删除 |
 
-普通 `/api/settings` 接口不能修改 `mcp_enabled` 或 `mcp_permission_level`，必须使用专用 MCP 配置接口。
+`PUT /api/mcp/config` 保留为已弃用兼容别名，新客户端应使用 `PATCH`。普通 `/api/settings` 接口不能修改 `mcp_enabled` 或 `mcp_permission_level`，必须使用专用 MCP 配置接口。
 
 ## 网络与请求限制
 

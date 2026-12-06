@@ -698,8 +698,12 @@ func (a *App) mcpManageRecords(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	}
 	switch strings.ToLower(strings.TrimSpace(input.Action)) {
 	case "delete":
-		if _, err := a.db.ExecContext(ctx,
-			"DELETE FROM records WHERE id = ? AND baby_id = ?", input.RecordID, babyID); err != nil {
+		if _, err := a.deleteRecordSynced(
+			ctx, input.RecordID, babyID, stringValue(existing["type"]),
+		); err != nil {
+			if isNoRows(err) {
+				return nil, mcpMutationOutput{}, fmt.Errorf("记录不存在")
+			}
 			return nil, mcpMutationOutput{}, fmt.Errorf("删除记录失败: %w", err)
 		}
 		a.addLog(ctx, mcpServiceActor(), "MCP删除记录", "record", input.RecordID,
@@ -763,9 +767,12 @@ func (a *App) mcpManageRecords(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		if len(fields) == 0 {
 			return nil, mcpMutationOutput{Message: "没有可更新的字段", Record: existing}, nil
 		}
-		args = append(args, input.RecordID, babyID)
-		if _, err := a.db.ExecContext(ctx,
-			"UPDATE records SET "+strings.Join(fields, ", ")+" WHERE id = ? AND baby_id = ?", args...); err != nil {
+		if _, err := a.updateRecordFieldsSynced(
+			ctx, input.RecordID, babyID, stringValue(existing["type"]), fields, args,
+		); err != nil {
+			if isNoRows(err) {
+				return nil, mcpMutationOutput{}, fmt.Errorf("记录不存在")
+			}
 			return nil, mcpMutationOutput{}, fmt.Errorf("更新记录失败: %w", err)
 		}
 		updated, err := a.queryOne(ctx,
@@ -1192,9 +1199,10 @@ func (a *App) mcpManageVaccines(ctx context.Context, _ *mcp.CallToolRequest, inp
 		if name == "" || input.DoseIndex <= 0 {
 			return nil, mcpMutationOutput{}, fmt.Errorf("vaccine_name 和 dose_index 不能为空")
 		}
-		if _, err := a.db.ExecContext(ctx,
-			"DELETE FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-			babyID, name, input.DoseIndex); err != nil {
+		if _, err := a.deleteVaccineRecordSynced(ctx, babyID, name, int64(input.DoseIndex)); err != nil {
+			if isNoRows(err) {
+				return nil, mcpMutationOutput{}, fmt.Errorf("疫苗记录不存在")
+			}
 			return nil, mcpMutationOutput{}, fmt.Errorf("删除疫苗记录失败: %w", err)
 		}
 		a.addLog(ctx, mcpServiceActor(), "MCP删除疫苗记录", "vaccine", 0,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -179,6 +180,8 @@ func TestPatchSyncSettingsPreservesUnsubmittedFields(t *testing.T) {
 
 	configured := putSyncSettingsForTest(t, application, cookie, syncSettings{
 		Enabled:       true,
+		SyncEdits:     true,
+		SyncDeletes:   true,
 		RecordTypes:   []string{"feed", "vaccine"},
 		TargetBabyIDs: []int64{secondBabyID},
 	})
@@ -196,6 +199,8 @@ func TestPatchSyncSettingsPreservesUnsubmittedFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !payload.Enabled ||
+		!payload.SyncEdits ||
+		!payload.SyncDeletes ||
 		len(payload.RecordTypes) != 2 ||
 		len(payload.TargetBabyIDs) != 1 ||
 		payload.TargetBabyIDs[0] != thirdBabyID {
@@ -206,6 +211,314 @@ func TestPatchSyncSettingsPreservesUnsubmittedFields(t *testing.T) {
 	if emptyPatch.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("empty sync patch status = %d, body = %s",
 			emptyPatch.Code, emptyPatch.Body.String())
+	}
+}
+
+func TestRecordSyncEditsAndDeletesApplyToWholeGroup(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+	secondBabyID := insertTestBaby(t, application, "二宝")
+	thirdBabyID := insertTestBaby(t, application, "三宝")
+	settings := putSyncSettingsForTest(t, application, cookie, syncSettings{
+		Enabled:       true,
+		SyncEdits:     true,
+		SyncDeletes:   true,
+		RecordTypes:   []string{"feed"},
+		TargetBabyIDs: []int64{secondBabyID, thirdBabyID},
+	})
+	if settings.Code != http.StatusOK {
+		t.Fatalf("configure sync status = %d, body = %s", settings.Code, settings.Body.String())
+	}
+
+	created := performRequest(application, httptest.NewRequest(http.MethodPost, "/api/records",
+		strings.NewReader(`{"type":"feed","sub_type":"formula","amount":60,"note":"original"}`)), cookie)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create synced record status = %d, body = %s", created.Code, created.Body.String())
+	}
+	var createPayload struct {
+		RecordID int64 `json:"record_id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &createPayload); err != nil {
+		t.Fatal(err)
+	}
+	if createPayload.RecordID == 0 {
+		t.Fatal("created record id is empty")
+	}
+	var groupID int64
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT sync_group_id FROM records WHERE id = ?", createPayload.RecordID).Scan(&groupID); err != nil {
+		t.Fatal(err)
+	}
+	if groupID != createPayload.RecordID {
+		t.Fatalf("source sync group = %d, want source id %d", groupID, createPayload.RecordID)
+	}
+
+	updated := performRequest(application, httptest.NewRequest(http.MethodPatch,
+		"/api/records/"+strconvFormat(createPayload.RecordID),
+		strings.NewReader(`{"amount":90,"note":"edited"}`)), cookie)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update synced record status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+	var updatedCount int
+	if err := application.db.QueryRowContext(context.Background(), `
+		SELECT COUNT(*) FROM records
+		WHERE sync_group_id = ? AND amount = 90 AND note = 'edited'`,
+		groupID).Scan(&updatedCount); err != nil {
+		t.Fatal(err)
+	}
+	if updatedCount != 3 {
+		t.Fatalf("updated records in sync group = %d, want 3", updatedCount)
+	}
+
+	var targetRecordID int64
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT id FROM records WHERE sync_group_id = ? AND baby_id = ?",
+		groupID, secondBabyID).Scan(&targetRecordID); err != nil {
+		t.Fatal(err)
+	}
+	updatedFromTarget := performRequest(application, httptest.NewRequest(http.MethodPatch,
+		"/api/records/"+strconvFormat(targetRecordID)+"?baby_id="+strconvFormat(secondBabyID),
+		strings.NewReader(`{"amount":120}`)), cookie)
+	if updatedFromTarget.Code != http.StatusOK {
+		t.Fatalf("update target record status = %d, body = %s",
+			updatedFromTarget.Code, updatedFromTarget.Body.String())
+	}
+	var amount int
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM records WHERE sync_group_id = ? AND amount = 120",
+		groupID).Scan(&amount); err != nil {
+		t.Fatal(err)
+	}
+	if amount != 3 {
+		t.Fatalf("records with target edit amount = %d, want 3", amount)
+	}
+
+	deleted := performRequest(application, httptest.NewRequest(http.MethodDelete,
+		"/api/records/"+strconvFormat(targetRecordID)+"?baby_id="+
+			strconvFormat(secondBabyID)+"&date="+today().Format(apiDateLayout), nil), cookie)
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("delete target record status = %d, body = %s", deleted.Code, deleted.Body.String())
+	}
+	var remaining int
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM records WHERE sync_group_id = ?", groupID).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("records remaining after synced delete = %d, want 0", remaining)
+	}
+}
+
+func TestRecordSyncEditAndDeleteSwitchesStayIndependent(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+	secondBabyID := insertTestBaby(t, application, "二宝")
+	settings := putSyncSettingsForTest(t, application, cookie, syncSettings{
+		Enabled:       true,
+		RecordTypes:   []string{"feed"},
+		TargetBabyIDs: []int64{secondBabyID},
+	})
+	if settings.Code != http.StatusOK {
+		t.Fatalf("configure sync status = %d, body = %s", settings.Code, settings.Body.String())
+	}
+
+	created := performRequest(application, httptest.NewRequest(http.MethodPost, "/api/records",
+		strings.NewReader(`{"type":"feed","sub_type":"formula","amount":60}`)), cookie)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create synced record status = %d, body = %s", created.Code, created.Body.String())
+	}
+	var createPayload struct {
+		RecordID int64 `json:"record_id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &createPayload); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := performRequest(application, httptest.NewRequest(http.MethodPatch,
+		"/api/records/"+strconvFormat(createPayload.RecordID),
+		strings.NewReader(`{"amount":75}`)), cookie)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("update source record status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+	var sourceAmount, targetAmount float64
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT amount FROM records WHERE id = ?", createPayload.RecordID).Scan(&sourceAmount); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT amount FROM records WHERE baby_id = ? AND type = 'feed'", secondBabyID).Scan(&targetAmount); err != nil {
+		t.Fatal(err)
+	}
+	if sourceAmount != 75 || targetAmount != 60 {
+		t.Fatalf("amounts after source-only edit = %.0f/%.0f, want 75/60", sourceAmount, targetAmount)
+	}
+
+	deleted := performRequest(application, httptest.NewRequest(http.MethodDelete,
+		"/api/records/"+strconvFormat(createPayload.RecordID)+"?date="+today().Format(apiDateLayout), nil), cookie)
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("delete source record status = %d, body = %s", deleted.Code, deleted.Body.String())
+	}
+	if count := recordCountForBaby(t, application, secondBabyID, "feed"); count != 1 {
+		t.Fatalf("target record count after source-only delete = %d, want 1", count)
+	}
+}
+
+func TestVaccineSyncEditsAndDeletesApplyToWholeGroup(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+	secondBabyID := insertTestBaby(t, application, "二宝")
+	thirdBabyID := insertTestBaby(t, application, "三宝")
+	settings := putSyncSettingsForTest(t, application, cookie, syncSettings{
+		Enabled:       true,
+		SyncEdits:     true,
+		SyncDeletes:   true,
+		RecordTypes:   []string{"vaccine"},
+		TargetBabyIDs: []int64{secondBabyID, thirdBabyID},
+	})
+	if settings.Code != http.StatusOK {
+		t.Fatalf("configure sync status = %d, body = %s", settings.Code, settings.Body.String())
+	}
+
+	created := performRequest(application, httptest.NewRequest(http.MethodPost, "/api/vaccine/record",
+		strings.NewReader(`{"vaccine_name":"联动疫苗","dose_index":1,"vaccinated_date":"2025-03-01"}`)),
+		cookie)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create vaccine status = %d, body = %s", created.Code, created.Body.String())
+	}
+	var groupID int64
+	if err := application.db.QueryRowContext(context.Background(), `
+		SELECT sync_group_id FROM vaccine_records
+		WHERE baby_id = 1 AND vaccine_name = '联动疫苗' AND dose_index = 1`).Scan(&groupID); err != nil {
+		t.Fatal(err)
+	}
+	if groupID == 0 {
+		t.Fatal("vaccine sync group is empty")
+	}
+
+	updated := performRequest(application, httptest.NewRequest(http.MethodPost, "/api/vaccine/record",
+		strings.NewReader(`{"vaccine_name":"联动疫苗","dose_index":1,"vaccinated_date":"2025-03-02","note":"updated"}`)),
+		cookie)
+	if updated.Code != http.StatusCreated {
+		t.Fatalf("update vaccine status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+	var updatedCount int
+	if err := application.db.QueryRowContext(context.Background(), `
+		SELECT COUNT(*) FROM vaccine_records
+		WHERE sync_group_id = ? AND vaccinated_date = '2025-03-02' AND note = 'updated'`,
+		groupID).Scan(&updatedCount); err != nil {
+		t.Fatal(err)
+	}
+	if updatedCount != 3 {
+		t.Fatalf("updated vaccines in sync group = %d, want 3", updatedCount)
+	}
+
+	deleted := performRequest(application, httptest.NewRequest(http.MethodDelete,
+		"/api/vaccines/records?vaccine_name="+url.QueryEscape("联动疫苗")+"&dose_index=1", nil), cookie)
+	if deleted.Code != http.StatusOK {
+		t.Fatalf("delete vaccine status = %d, body = %s", deleted.Code, deleted.Body.String())
+	}
+	var remaining int
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM vaccine_records WHERE sync_group_id = ?", groupID).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("vaccines remaining after synced delete = %d, want 0", remaining)
+	}
+}
+
+func TestMCPManageRecordsAndVaccinesRespectSyncSwitches(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+	secondBabyID := insertTestBaby(t, application, "二宝")
+	thirdBabyID := insertTestBaby(t, application, "三宝")
+	settings := putSyncSettingsForTest(t, application, cookie, syncSettings{
+		Enabled:       true,
+		SyncEdits:     true,
+		SyncDeletes:   true,
+		RecordTypes:   []string{"feed", "vaccine"},
+		TargetBabyIDs: []int64{secondBabyID, thirdBabyID},
+	})
+	if settings.Code != http.StatusOK {
+		t.Fatalf("configure sync status = %d, body = %s", settings.Code, settings.Body.String())
+	}
+	setMCPPermissionForTest(t, application, mcpPermissionFull)
+
+	_, created, err := application.mcpCreateRecord(context.Background(), nil, mcpCreateRecordInput{
+		Type:    "feed",
+		SubType: "formula",
+		Amount:  floatPointer(40),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdRecordID := intValue(created.Record["id"])
+	var groupID int64
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT sync_group_id FROM records WHERE id = ?", createdRecordID).Scan(&groupID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = application.mcpManageRecords(context.Background(), nil, mcpManageRecordsInput{
+		Action:   "update",
+		RecordID: createdRecordID,
+		Amount:   floatPointer(85),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updatedCount int
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM records WHERE sync_group_id = ? AND amount = 85",
+		groupID).Scan(&updatedCount); err != nil {
+		t.Fatal(err)
+	}
+	if updatedCount != 3 {
+		t.Fatalf("MCP updated records in sync group = %d, want 3", updatedCount)
+	}
+	if _, _, err := application.mcpManageRecords(context.Background(), nil, mcpManageRecordsInput{
+		Action:   "delete",
+		RecordID: createdRecordID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var recordCount int
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM records WHERE sync_group_id = ?", groupID).Scan(&recordCount); err != nil {
+		t.Fatal(err)
+	}
+	if recordCount != 0 {
+		t.Fatalf("MCP records remaining after synced delete = %d, want 0", recordCount)
+	}
+
+	_, vaccine, err := application.mcpRecordVaccine(context.Background(), nil, mcpVaccineRecordInput{
+		VaccineName:    "MCP联动疫苗",
+		DoseIndex:      1,
+		VaccinatedDate: "2025-05-01",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vaccineRecordID := intValue(vaccine.Record["id"])
+	var vaccineGroupID int64
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT sync_group_id FROM vaccine_records WHERE id = ?", vaccineRecordID).Scan(&vaccineGroupID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := application.mcpManageVaccines(context.Background(), nil, mcpManageVaccinesInput{
+		Action:      "delete_record",
+		VaccineName: "MCP联动疫苗",
+		DoseIndex:   1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var vaccineCount int
+	if err := application.db.QueryRowContext(context.Background(),
+		"SELECT COUNT(*) FROM vaccine_records WHERE sync_group_id = ?",
+		vaccineGroupID).Scan(&vaccineCount); err != nil {
+		t.Fatal(err)
+	}
+	if vaccineCount != 0 {
+		t.Fatalf("MCP vaccines remaining after synced delete = %d, want 0", vaccineCount)
 	}
 }
 

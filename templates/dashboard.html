@@ -118,6 +118,13 @@
                 <p>暂无记录</p>
             </div>
         </div>
+        <button type="button" id="recent-records-load-more" class="recent-records-load-more" data-state="idle" hidden aria-busy="false">
+            <span class="recent-records-load-icon" data-recent-load-icon aria-hidden="true">
+                <i data-lucide="chevron-up" class="recent-records-load-chevron w-4 h-4"></i>
+                <span class="recent-records-load-spinner"></span>
+            </span>
+            <span data-recent-load-label aria-live="polite">上滑准备加载</span>
+        </button>
     </div>
 </div>
 {% endblock %}

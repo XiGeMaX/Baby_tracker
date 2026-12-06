@@ -185,6 +185,8 @@ type babyPatchInput struct {
 
 type syncSettingsPatchInput struct {
 	Enabled       Optional[bool]     `json:"enabled"`
+	SyncEdits     Optional[bool]     `json:"sync_edits"`
+	SyncDeletes   Optional[bool]     `json:"sync_deletes"`
 	RecordTypes   Optional[[]string] `json:"record_types"`
 	TargetBabyIDs Optional[[]int64]  `json:"target_baby_ids"`
 }

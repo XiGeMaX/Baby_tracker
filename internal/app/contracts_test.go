@@ -228,6 +228,118 @@ func TestPaginationRejectsOffsetOverflow(t *testing.T) {
 	assertAPIError(t, response, http.StatusUnprocessableEntity, "VALIDATION_ERROR")
 }
 
+func TestRecentRecordsPaginationAndLimits(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.Local)
+	for index := 1; index <= 55; index++ {
+		timestamp := base.Add(time.Duration(index) * time.Minute).Format(apiTimestampLayout)
+		if _, err := application.db.ExecContext(t.Context(),
+			`INSERT INTO records (baby_id, type, sub_type, amount, timestamp)
+			 VALUES (1, 'feed', 'formula', ?, ?)`,
+			index, timestamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tests := []struct {
+		name        string
+		path        string
+		wantStatus  int
+		wantLength  int
+		wantTotal   int
+		wantFirst   float64
+		wantHasMore bool
+	}{
+		{
+			name:        "default limit",
+			path:        "/api/records/recent",
+			wantStatus:  http.StatusOK,
+			wantLength:  10,
+			wantTotal:   50,
+			wantFirst:   55,
+			wantHasMore: true,
+		},
+		{
+			name:        "offset within cap",
+			path:        "/api/records/recent?limit=10&offset=40",
+			wantStatus:  http.StatusOK,
+			wantLength:  10,
+			wantTotal:   50,
+			wantFirst:   15,
+			wantHasMore: false,
+		},
+		{
+			name:        "limit is clamped to remaining cap",
+			path:        "/api/records/recent?limit=10&offset=45",
+			wantStatus:  http.StatusOK,
+			wantLength:  5,
+			wantTotal:   50,
+			wantFirst:   10,
+			wantHasMore: false,
+		},
+		{
+			name:        "offset beyond cap is empty",
+			path:        "/api/records/recent?limit=10&offset=50",
+			wantStatus:  http.StatusOK,
+			wantLength:  0,
+			wantTotal:   50,
+			wantHasMore: false,
+		},
+		{
+			name:       "zero limit",
+			path:       "/api/records/recent?limit=0",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "limit above maximum",
+			path:       "/api/records/recent?limit=51",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "negative offset",
+			path:       "/api/records/recent?offset=-1",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+		{
+			name:       "non-numeric limit",
+			path:       "/api/records/recent?limit=many",
+			wantStatus: http.StatusUnprocessableEntity,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := performRequest(application,
+				httptest.NewRequest(http.MethodGet, test.path, nil), cookie)
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d; body = %s",
+					response.Code, test.wantStatus, response.Body.String())
+			}
+			if test.wantStatus != http.StatusOK {
+				return
+			}
+			var payload recentRecordsResponse
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			if len(payload.Data) != test.wantLength {
+				t.Fatalf("data length = %d, want %d", len(payload.Data), test.wantLength)
+			}
+			if payload.Total != test.wantTotal {
+				t.Fatalf("total = %d, want %d", payload.Total, test.wantTotal)
+			}
+			if payload.HasMore != test.wantHasMore {
+				t.Fatalf("has_more = %t, want %t", payload.HasMore, test.wantHasMore)
+			}
+			if test.wantLength > 0 {
+				if payload.Data[0].Amount == nil || *payload.Data[0].Amount != test.wantFirst {
+					t.Fatalf("first amount = %v, want %.0f", payload.Data[0].Amount, test.wantFirst)
+				}
+			}
+		})
+	}
+}
+
 func TestIdempotencyReplayMismatchAndInFlightConflict(t *testing.T) {
 	application := newTestApp(t)
 	cookie := loginAsAdmin(t, application)
@@ -520,6 +632,29 @@ func TestExplicitBabyScopeAppliesToWriteResponsesAndDateValidation(t *testing.T)
 	}
 	if explicitPayload.TotalFeedML != 90 {
 		t.Fatalf("explicit summary total = %v, want 90", explicitPayload.TotalFeedML)
+	}
+
+	explicitRecent := performRequest(application, httptest.NewRequest(http.MethodGet,
+		"/api/records/recent?baby_id="+strconv.FormatInt(secondBabyID, 10), nil), cookie)
+	if explicitRecent.Code != http.StatusOK {
+		t.Fatalf("explicit recent records status = %d, body = %s",
+			explicitRecent.Code, explicitRecent.Body.String())
+	}
+	var explicitRecentPayload recentRecordsResponse
+	if err := json.Unmarshal(explicitRecent.Body.Bytes(), &explicitRecentPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(explicitRecentPayload.Data) != 1 || explicitRecentPayload.Data[0].BabyID != secondBabyID {
+		t.Fatalf("explicit recent records = %+v", explicitRecentPayload.Data)
+	}
+	defaultRecent := performRequest(application,
+		httptest.NewRequest(http.MethodGet, "/api/records/recent", nil), cookie)
+	var defaultRecentPayload recentRecordsResponse
+	if err := json.Unmarshal(defaultRecent.Body.Bytes(), &defaultRecentPayload); err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultRecentPayload.Data) != 0 {
+		t.Fatalf("default baby recent records = %+v, want empty", defaultRecentPayload.Data)
 	}
 
 	for _, path := range []string{

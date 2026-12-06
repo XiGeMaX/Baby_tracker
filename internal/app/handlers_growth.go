@@ -400,20 +400,22 @@ func (a *App) deleteVaccineRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	result, err := a.db.ExecContext(r.Context(),
-		"DELETE FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-		babyID, name, doseIndex)
+	affected, err := a.deleteVaccineRecordSynced(r.Context(), babyID, name, doseIndex)
 	if err != nil {
+		if isNoRows(err) {
+			writeError(w, http.StatusNotFound, "疫苗记录不存在")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "删除疫苗记录失败")
-		return
-	}
-	if affected, _ := result.RowsAffected(); affected == 0 {
-		writeError(w, http.StatusNotFound, "疫苗记录不存在")
 		return
 	}
 	a.addLog(r.Context(), user, "删除疫苗记录", "vaccine", 0,
 		fmt.Sprintf("%s第%d剂", name, doseIndex))
-	writeJSON(w, http.StatusOK, map[string]any{"message": "已删除"})
+	response := map[string]any{"message": "已删除"}
+	if affected > 1 {
+		response["synced_record_count"] = affected - 1
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (a *App) updateVaccinePlanDate(w http.ResponseWriter, r *http.Request) {

@@ -3245,6 +3245,83 @@ html[data-spa-direction="backward"] {
     to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
+.recent-records-load-more {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    min-height: var(--control-height-lg);
+    margin-top: var(--space-1);
+    padding: var(--space-2) var(--space-3);
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--c-text-muted);
+    font-size: var(--text-label);
+    user-select: none;
+    cursor: pointer;
+    transition: color var(--motion-fast) var(--motion-out),
+                background-color var(--motion-fast) var(--motion-out),
+                opacity var(--motion-fast) var(--motion-out);
+}
+.recent-records-load-more[hidden] {
+    display: none;
+}
+.recent-records-load-more:hover:not(:disabled) {
+    background: var(--c-hover-overlay);
+    color: var(--c-accent);
+}
+.recent-records-load-more[data-state="armed"] {
+    background: var(--c-accent-soft);
+    color: var(--c-accent);
+}
+.recent-records-load-more[data-state="loading"] {
+    background: var(--c-hover-overlay);
+    color: var(--c-text-secondary);
+}
+.recent-records-load-more:disabled {
+    cursor: progress;
+    opacity: 1;
+}
+.recent-records-load-icon {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 16px;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+}
+.recent-records-load-chevron {
+    transition: transform var(--motion-standard) var(--motion-out);
+}
+.recent-records-load-more[data-state="armed"] .recent-records-load-chevron {
+    transform: translateY(-1px);
+    animation: recent-records-ready 360ms var(--motion-out) 1;
+}
+.recent-records-load-spinner {
+    position: absolute;
+    inset: 1px;
+    display: none;
+    border: 1.5px solid color-mix(in srgb, var(--c-text-muted) 24%, transparent);
+    border-top-color: var(--c-accent);
+    border-radius: 50%;
+}
+.recent-records-load-more[aria-busy="true"] .recent-records-load-chevron {
+    display: none;
+}
+.recent-records-load-more[aria-busy="true"] .recent-records-load-spinner {
+    display: block;
+    animation: recent-records-spin 640ms linear infinite;
+}
+@keyframes recent-records-ready {
+    45% { transform: translateY(-4px); }
+}
+@keyframes recent-records-spin {
+    to { transform: rotate(360deg); }
+}
+
 /* ── Number Counter ──────────────────────────────────── */
 .counter-value {
     font-family: 'JetBrains Mono', Consolas, monospace;
@@ -5067,6 +5144,14 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     .fade-in {
         animation: none;
     }
+    .recent-records-load-more[data-state="armed"] .recent-records-load-chevron {
+        animation: none;
+    }
+    .recent-records-load-more[aria-busy="true"] .recent-records-load-spinner {
+        animation: none;
+        border-color: var(--c-accent);
+        opacity: 0.72;
+    }
     ::view-transition-old(spa-content),
     ::view-transition-new(spa-content) {
         animation-duration: 1ms !important;
@@ -5562,6 +5647,45 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
 
 .baby-sync-editor[open] .baby-sync-editor-icon {
     transform: rotate(180deg);
+}
+
+.baby-sync-behaviors {
+    grid-column: 1 / -1;
+    margin-top: 2px;
+    padding-top: 10px;
+    border-top: 1px solid color-mix(in srgb, var(--c-border) 72%, transparent);
+}
+
+.baby-sync-behavior {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    min-height: 48px;
+    padding: 7px 0;
+}
+
+.baby-sync-behavior + .baby-sync-behavior {
+    border-top: 1px solid color-mix(in srgb, var(--c-border) 54%, transparent);
+}
+
+.baby-sync-behavior-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.baby-sync-behavior-title {
+    color: var(--c-text-secondary);
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
+}
+
+.baby-sync-behavior-description {
+    color: var(--c-text-muted);
+    font-size: var(--text-meta);
+    line-height: 1.4;
 }
 
 .baby-sync-actions {

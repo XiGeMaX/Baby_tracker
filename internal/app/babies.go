@@ -30,6 +30,8 @@ var syncRecordTypes = map[string]bool{
 
 type syncSettings struct {
 	Enabled       bool     `json:"enabled"`
+	SyncEdits     bool     `json:"sync_edits"`
+	SyncDeletes   bool     `json:"sync_deletes"`
 	RecordTypes   []string `json:"record_types"`
 	TargetBabyIDs []int64  `json:"target_baby_ids"`
 }
@@ -563,7 +565,8 @@ func (a *App) updateSyncSettings(w http.ResponseWriter, r *http.Request) {
 			writeRequestDecodeError(w, err)
 			return
 		}
-		if !patch.Enabled.Set && !patch.RecordTypes.Set && !patch.TargetBabyIDs.Set {
+		if !patch.Enabled.Set && !patch.SyncEdits.Set && !patch.SyncDeletes.Set &&
+			!patch.RecordTypes.Set && !patch.TargetBabyIDs.Set {
 			writeValidationError(w, "至少提交一个同步设置项", nil)
 			return
 		}
@@ -579,6 +582,20 @@ func (a *App) updateSyncSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			input.Enabled = *patch.Enabled.Value
+		}
+		if patch.SyncEdits.Set {
+			if patch.SyncEdits.Value == nil {
+				writeValidationError(w, "sync_edits 不能为 null", nil)
+				return
+			}
+			input.SyncEdits = *patch.SyncEdits.Value
+		}
+		if patch.SyncDeletes.Set {
+			if patch.SyncDeletes.Value == nil {
+				writeValidationError(w, "sync_deletes 不能为 null", nil)
+				return
+			}
+			input.SyncDeletes = *patch.SyncDeletes.Value
 		}
 		if patch.RecordTypes.Set {
 			if patch.RecordTypes.Value == nil {
@@ -661,6 +678,8 @@ func filterSyncSettingsForSource(settings syncSettings, sourceID int64) syncSett
 	}
 	return syncSettings{
 		Enabled:       settings.Enabled && len(targets) > 0,
+		SyncEdits:     settings.SyncEdits,
+		SyncDeletes:   settings.SyncDeletes,
 		RecordTypes:   append([]string{}, settings.RecordTypes...),
 		TargetBabyIDs: targets,
 	}
@@ -717,6 +736,8 @@ func (a *App) normalizeSyncSettings(
 	})
 	return syncSettings{
 		Enabled:       input.Enabled,
+		SyncEdits:     input.SyncEdits,
+		SyncDeletes:   input.SyncDeletes,
 		RecordTypes:   recordTypes,
 		TargetBabyIDs: targetBabyIDs,
 	}, nil
