@@ -262,19 +262,19 @@ func (a *App) getBabies(w http.ResponseWriter, r *http.Request) {
 	}
 	total, err := a.countRows(r.Context(), "SELECT COUNT(*) FROM babies")
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿列表失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝列表失败")
 		return
 	}
 	rows, err := a.queryBabyDTOs(r.Context(),
 		"SELECT "+babySelectColumns+" FROM babies ORDER BY id LIMIT ? OFFSET ?",
 		pageSize, pageOffset(page, pageSize))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿列表失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝列表失败")
 		return
 	}
 	activeBabyID, err := a.requestBabyID(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -288,7 +288,7 @@ func (a *App) getBabies(w http.ResponseWriter, r *http.Request) {
 func (a *App) createBaby(w http.ResponseWriter, r *http.Request) {
 	user := apiUser(r)
 	if !isAdmin(user) {
-		writeError(w, http.StatusForbidden, "仅管理员可添加婴儿")
+		writeError(w, http.StatusForbidden, "仅管理员可添加宝宝")
 		return
 	}
 	raw, err := readJSONBody(w, r, false)
@@ -314,14 +314,14 @@ func (a *App) createBaby(w http.ResponseWriter, r *http.Request) {
 			boolToInt(bool(*baby.IsPremature)), baby.Color,
 		)
 		if err != nil {
-			writeError(target, http.StatusInternalServerError, "添加婴儿失败")
+			writeError(target, http.StatusInternalServerError, "添加宝宝失败")
 			return
 		}
 		id, _ := result.LastInsertId()
-		a.addLog(r.Context(), user, "添加婴儿", "baby", id, baby.Name)
+		a.addLog(r.Context(), user, "添加宝宝", "baby", id, baby.Name)
 		created, err := a.babyDTOByID(r.Context(), id)
 		if err != nil {
-			writeError(target, http.StatusInternalServerError, "加载婴儿信息失败")
+			writeError(target, http.StatusInternalServerError, "加载宝宝信息失败")
 			return
 		}
 		writeJSON(target, http.StatusCreated, map[string]any{
@@ -364,11 +364,11 @@ func (a *App) activateBabyByID(w http.ResponseWriter, r *http.Request, user map[
 	}
 	baby, err := a.babyDTOByID(r.Context(), id)
 	if isNoRows(err) {
-		writeError(w, http.StatusNotFound, "未找到婴儿信息")
+		writeError(w, http.StatusNotFound, "未找到宝宝信息")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	session, _ := a.sessionFromRequest(r)
@@ -404,11 +404,11 @@ func (a *App) updateAuthPreferences(w http.ResponseWriter, r *http.Request) {
 func (a *App) updateBabyRecord(w http.ResponseWriter, r *http.Request, user map[string]any, id int64) {
 	existing, err := a.babyDTOByID(r.Context(), id)
 	if isNoRows(err) {
-		writeError(w, http.StatusNotFound, "未找到婴儿信息")
+		writeError(w, http.StatusNotFound, "未找到宝宝信息")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	var input babyPatchInput
@@ -429,17 +429,17 @@ func (a *App) updateBabyRecord(w http.ResponseWriter, r *http.Request, user map[
 		boolToInt(bool(*baby.IsPremature)), baby.Color, id,
 	)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "更新婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "更新宝宝信息失败")
 		return
 	}
 	if affected, _ := result.RowsAffected(); affected == 0 {
-		writeError(w, http.StatusNotFound, "未找到婴儿信息")
+		writeError(w, http.StatusNotFound, "未找到宝宝信息")
 		return
 	}
-	a.addLog(r.Context(), user, "修改婴儿信息", "baby", id, baby.Name)
+	a.addLog(r.Context(), user, "修改宝宝信息", "baby", id, baby.Name)
 	updated, err := a.babyDTOByID(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"message": "已更新", "baby": updated})
@@ -448,7 +448,7 @@ func (a *App) updateBabyRecord(w http.ResponseWriter, r *http.Request, user map[
 func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 	user := apiUser(r)
 	if !isAdmin(user) {
-		writeError(w, http.StatusForbidden, "仅管理员可删除婴儿")
+		writeError(w, http.StatusForbidden, "仅管理员可删除宝宝")
 		return
 	}
 	id, ok := requirePathID(w, r)
@@ -457,26 +457,26 @@ func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "删除婴儿失败")
+		writeError(w, http.StatusInternalServerError, "删除宝宝失败")
 		return
 	}
 	defer tx.Rollback()
 	baby, err := queryOneTx(r.Context(), tx, "SELECT name FROM babies WHERE id = ?", id)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "未找到婴儿信息")
+		writeError(w, http.StatusNotFound, "未找到宝宝信息")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	var count int
 	if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM babies").Scan(&count); err != nil {
-		writeError(w, http.StatusInternalServerError, "删除婴儿失败")
+		writeError(w, http.StatusInternalServerError, "删除宝宝失败")
 		return
 	}
 	if count <= 1 {
-		writeError(w, http.StatusConflict, "至少保留一个婴儿")
+		writeError(w, http.StatusConflict, "至少保留一个宝宝")
 		return
 	}
 	for _, table := range []string{
@@ -491,7 +491,7 @@ func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 		"countdown_events",
 	} {
 		if _, err := tx.ExecContext(r.Context(), "DELETE FROM "+table+" WHERE baby_id = ?", id); err != nil {
-			writeError(w, http.StatusInternalServerError, "删除婴儿数据失败")
+			writeError(w, http.StatusInternalServerError, "删除宝宝数据失败")
 			return
 		}
 	}
@@ -500,13 +500,13 @@ func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.ExecContext(r.Context(), "DELETE FROM babies WHERE id = ?", id); err != nil {
-		writeError(w, http.StatusInternalServerError, "删除婴儿失败")
+		writeError(w, http.StatusInternalServerError, "删除宝宝失败")
 		return
 	}
 	var remainingID int64
 	if err := tx.QueryRowContext(r.Context(),
 		"SELECT id FROM babies ORDER BY id LIMIT 1").Scan(&remainingID); err != nil {
-		writeError(w, http.StatusInternalServerError, "切换婴儿失败")
+		writeError(w, http.StatusInternalServerError, "切换宝宝失败")
 		return
 	}
 	activeID := id
@@ -519,7 +519,7 @@ func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "删除婴儿失败")
+		writeError(w, http.StatusInternalServerError, "删除宝宝失败")
 		return
 	}
 	if state := requestStateFrom(r.Context()); state != nil && state.ActiveBabyID == id {
@@ -531,7 +531,7 @@ func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 			SessionVersion: session.SessionVersion,
 		})
 	}
-	a.addLog(r.Context(), user, "删除婴儿", "baby", id, stringValue(baby["name"]))
+	a.addLog(r.Context(), user, "删除宝宝", "baby", id, stringValue(baby["name"]))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"message":        "已删除",
 		"active_baby_id": activeID,
@@ -546,7 +546,7 @@ func (a *App) getSyncSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	sourceID, err := a.requestBabyID(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, filterSyncSettingsForSource(settings, sourceID))
@@ -617,7 +617,7 @@ func (a *App) updateSyncSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	sourceID, err := a.requestBabyID(r)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	normalized, err := a.normalizeSyncSettings(r.Context(), a.db, input, sourceID)
@@ -711,15 +711,15 @@ func (a *App) normalizeSyncSettings(
 		var exists int
 		err := queryer.QueryRowContext(ctx, "SELECT 1 FROM babies WHERE id = ?", babyID).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
-			return syncSettings{}, fmt.Errorf("目标婴儿 %d 不存在", babyID)
+			return syncSettings{}, fmt.Errorf("目标宝宝 %d 不存在", babyID)
 		}
 		if err != nil {
-			return syncSettings{}, fmt.Errorf("校验目标婴儿失败: %w", err)
+			return syncSettings{}, fmt.Errorf("校验目标宝宝失败: %w", err)
 		}
 		targets[babyID] = true
 	}
 	if input.Enabled && (len(types) == 0 || len(targets) == 0) {
-		return syncSettings{}, errors.New("开启同时记录时，请至少选择一个类型和一个目标婴儿")
+		return syncSettings{}, errors.New("开启同时记录时，请至少选择一个类型和一个目标宝宝")
 	}
 	recordTypes := make([]string, 0, len(types))
 	for _, allowed := range []string{"feed", "excrete", "supplement", "symptom", "vaccine"} {

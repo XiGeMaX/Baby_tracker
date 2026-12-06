@@ -111,15 +111,15 @@
 - 修改方法、认证方式、状态码、字段类型或必填性时，必须同步更新本文档、`docs/ha-integration.md` 或 `docs/MCP_PERMISSIONS.md`，补充回归测试并记录到 `CHANGELOG.md`。
 - 新增读取接口默认要求已审批网页会话或相应专用密钥，不允许隐式公开。
 
-### 婴儿作用域
+### 宝宝作用域
 
-日常记录、成长、疫苗及计划、健康随访及计划、倒数日均按婴儿隔离。网页请求默认使用签名会话中的当前婴儿，可用查询参数 `baby_id` 显式读取或写入另一个已存在婴儿。按记录 ID 更新或删除时仍会同时校验当前婴儿，不能通过猜测 ID 跨婴儿访问。
+日常记录、成长、疫苗及计划、健康随访及计划、倒数日均按宝宝隔离。网页请求默认使用签名会话中的当前宝宝，可用查询参数 `baby_id` 显式读取或写入另一个已存在宝宝。按记录 ID 更新或删除时仍会同时校验当前宝宝，不能通过猜测 ID 跨宝宝访问。
 
-- 登录和首次创建会话时，当前婴儿设为最早创建的婴儿。
-- `POST /api/babies/{id}/activate` 切换当前网页会话的婴儿，不修改其他用户的会话。
-- 会话中的婴儿已被删除或不存在时，下一次业务请求自动回退到最早创建的婴儿。
-- HA 和 MCP 新增入口支持可选 `baby_id`；未提供时使用最早创建的婴儿，保持旧调用兼容。
-- 快速按钮、奶量设置、农历显示和同时记录配置为全局设置，不按婴儿拆分。
+- 登录和首次创建会话时，当前宝宝设为最早创建的宝宝。
+- `POST /api/babies/{id}/activate` 切换当前网页会话的宝宝，不修改其他用户的会话。
+- 会话中的宝宝已被删除或不存在时，下一次业务请求自动回退到最早创建的宝宝。
+- HA 和 MCP 新增入口支持可选 `baby_id`；未提供时使用最早创建的宝宝，保持旧调用兼容。
+- 快速按钮、奶量设置、农历显示和同时记录配置为全局设置，不按宝宝拆分。
 
 ## 认证 API
 
@@ -181,7 +181,7 @@
 
 记录类型 `type` 固定为 `feed`、`excrete`、`symptom` 或 `supplement`。`sub_type` 是具体业务分类，例如 `formula`、`breast_left`、`urine`、`stool`、`solid_food`。
 
-记录新增联动由当前“一键同时记录”配置控制。源婴儿始终写入；配置的目标婴儿获得带同一 `sync_group_id` 的副本，后续编辑或删除是否联动取决于同步设置。
+记录新增联动由当前“一键同时记录”配置控制。源宝宝始终写入；配置的目标宝宝获得带同一 `sync_group_id` 的副本，后续编辑或删除是否联动取决于同步设置。
 
 ## 记录 API
 
@@ -217,7 +217,7 @@
 }
 ```
 
-创建记录时 `type`、`sub_type` 必填；可选 `amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`、`_date`。`amount` 必须在 0-100000 之间，`duration` 必须在 0-1440 分钟之间，`temperature` 必须在 30-45 摄氏度之间。`timestamp` 必须为 `YYYY-MM-DD HH:MM:SS`，为空时使用服务器当前时间；`_date` 只决定响应中刷新哪一天的摘要，不写入记录。`synced_baby_ids` 是本次获得副本的目标婴儿，`synced_record_ids` 与目标顺序一一对应；未同步时省略这两个字段。
+创建记录时 `type`、`sub_type` 必填；可选 `amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`、`_date`。`amount` 必须在 0-100000 之间，`duration` 必须在 0-1440 分钟之间，`temperature` 必须在 30-45 摄氏度之间。`timestamp` 必须为 `YYYY-MM-DD HH:MM:SS`，为空时使用服务器当前时间；`_date` 只决定响应中刷新哪一天的摘要，不写入记录。`synced_baby_ids` 是本次获得副本的目标宝宝，`synced_record_ids` 与目标顺序一一对应；未同步时省略这两个字段。
 
 更新记录只修改提交的 `type`、`sub_type`、`amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`。`timestamp` 一旦提交就不能为空。`PUT /api/records/{id}` 保留为已弃用兼容别名，新客户端应使用 `PATCH`。
 
@@ -233,7 +233,7 @@
 }
 ```
 
-`GET /api/records/recent` 按 `timestamp DESC, id DESC` 返回当前婴儿的记录。`offset` 为非负整数；`total` 最多为 50，超过 50 条记录时只分页返回前 50 条。首页“最近记录”初始加载 10 条，滚动触底后追加下一批，最多展示 50 条。
+`GET /api/records/recent` 按 `timestamp DESC, id DESC` 返回当前宝宝的记录。`offset` 为非负整数；`total` 最多为 50，超过 50 条记录时只分页返回前 50 条。首页“最近记录”初始加载 10 条，滚动触底后追加下一批，最多展示 50 条。
 
 今日摘要：
 
@@ -279,7 +279,7 @@
 | POST | `/api/babies/{id}/activate` | 已审批会话 | 无 | `200`，`baby`、`active_baby_id`、`message` |
 | GET | `/api/baby` | 已审批会话 | 可选 `baby_id` | `200`，宝宝对象；兼容旧接口 |
 | PATCH | `/api/baby` | 管理员 | `name`、`gender`、`birth_date`、`weight`、`is_premature`、`color` | `200`，`message`；兼容旧接口 |
-| GET | `/api/sync-settings` | 已审批会话 | 无 | `200`，当前源婴儿视角的同时记录配置 |
+| GET | `/api/sync-settings` | 已审批会话 | 无 | `200`，当前源宝宝视角的同时记录配置 |
 | PATCH | `/api/sync-settings` | 管理员 | `enabled`、`sync_edits`、`sync_deletes`、`record_types`、`target_baby_ids` 的部分集合 | `200`，规范化后的配置 |
 | GET | `/api/settings` | 已审批会话 | 无 | `200`，键值对象；敏感密钥已过滤 |
 | PATCH | `/api/settings` | 管理员；已审批用户仅可改 `show_lunar` | 非敏感设置键值对象 | `200`，`message` |
@@ -302,11 +302,11 @@
 }
 ```
 
-新增或更新宝宝时缺省值分别为 `name=宝宝`、`gender=male`、`birth_date=当天`、`weight=3`、`is_premature=false`、`color=#00e5a0`。`birth_date` 必须是有效日期，`weight` 必须在 0.5-10 kg 范围内，`color` 必须是 `#RRGGBB` 格式。至少保留一个婴儿，删除最后一个返回 `409`。
+新增或更新宝宝时缺省值分别为 `name=宝宝`、`gender=male`、`birth_date=当天`、`weight=3`、`is_premature=false`、`color=#00e5a0`。`birth_date` 必须是有效日期，`weight` 必须在 0.5-10 kg 范围内，`color` 必须是 `#RRGGBB` 格式。至少保留一个宝宝，删除最后一个返回 `409`。
 
-当前婴儿的主题色由 `POST /api/babies/{id}/activate` 设置到网页会话。页面首屏和切换完成后会以该颜色覆盖全局 `--c-accent` 系列变量；前端会根据当前亮色或暗色主题自动校正对比度，但 API 保存和返回的是用户原始选择的十六进制颜色。
+当前宝宝的主题色由 `POST /api/babies/{id}/activate` 设置到网页会话。页面首屏和切换完成后会以该颜色覆盖全局 `--c-accent` 系列变量；前端会根据当前亮色或暗色主题自动校正对比度，但 API 保存和返回的是用户原始选择的十六进制颜色。
 
-删除婴儿会在同一事务内清理其日常记录、成长、疫苗及计划、健康随访及计划、倒数日，并从同时记录目标中移除该婴儿。删除当前婴儿时会将会话切换到剩余婴儿；其他用户持有同一失效婴儿 ID 的会话会在下一次请求自动回退到最早创建的婴儿。
+删除宝宝会在同一事务内清理其日常记录、成长、疫苗及计划、健康随访及计划、倒数日，并从同时记录目标中移除该宝宝。删除当前宝宝时会将会话切换到剩余宝宝；其他用户持有同一失效宝宝 ID 的会话会在下一次请求自动回退到最早创建的宝宝。
 
 `GET /api/babies` 返回示例：
 
@@ -342,10 +342,10 @@
 
 - `sync_edits` 控制修改任一同步副本时是否更新整组记录；`sync_deletes` 控制删除任一同步副本时是否删除整组记录。
 - `record_types` 仅允许 `feed`、`excrete`、`supplement`、`symptom`、`vaccine`，保存时去重并按固定顺序返回。
-- `target_baby_ids` 保存时去重、排序、自动排除当前源婴儿并校验每个目标存在。
+- `target_baby_ids` 保存时去重、排序、自动排除当前源宝宝并校验每个目标存在。
 - `PATCH /api/sync-settings` 只修改提交的字段；`PUT /api/sync-settings` 继续作为完整配置的兼容别名。
 - `enabled=true` 时至少需要一个记录类型和一个有效目标，否则返回 `422 VALIDATION_ERROR`。
-- `GET /api/sync-settings` 按当前源婴儿过滤目标；若切换后没有剩余目标，返回 `enabled=false` 和空目标列表，但不会改写已存储配置。
+- `GET /api/sync-settings` 按当前源宝宝过滤目标；若切换后没有剩余目标，返回 `enabled=false` 和空目标列表，但不会改写已存储配置。
 - 新增联动覆盖网页手动记录、快速按钮、网页疫苗记录、HA 和 MCP 的新增入口。`sync_edits` 和 `sync_deletes` 只对建立于同一同步分组内的网页、MCP 记录和疫苗生效；旧记录或独立记录不会按内容猜测关联。
 
 `GET /api/settings` 不返回 `ha_api_key` 和 `mcp_api_key`。设置写入使用显式 allowlist，不接受敏感密钥；MCP 开关与权限必须使用 `/api/mcp/config`，HA 与 MCP 密钥必须使用各自的 `/api/*/api-key` 接口。管理员可更新全部非敏感设置；已审批普通用户只能更新 `show_lunar`，提交管理员专属设置返回 `403`，未知设置键返回 `422 VALIDATION_ERROR`。
@@ -393,7 +393,7 @@
 }
 ```
 
-新增成长记录时，`weight` 与 `height` 至少填写一个，`recorded_date` 必填，`note` 可选。体重范围为 0.1-100 kg，身高范围为 10-250 cm。`PATCH` 只修改提交的字段，并可单独更新备注、日期、体重或身高；更新后仍须至少保留一项身体指标。`PUT /api/growth-logs/{id}` 和 `PUT /api/weight-logs/{id}` 保留为已弃用兼容别名。最新体重只同步回该记录所属婴儿的 `babies.weight`，不会修改其他婴儿。
+新增成长记录时，`weight` 与 `height` 至少填写一个，`recorded_date` 必填，`note` 可选。体重范围为 0.1-100 kg，身高范围为 10-250 cm。`PATCH` 只修改提交的字段，并可单独更新备注、日期、体重或身高；更新后仍须至少保留一项身体指标。`PUT /api/growth-logs/{id}` 和 `PUT /api/weight-logs/{id}` 保留为已弃用兼容别名。最新体重只同步回该记录所属宝宝的 `babies.weight`，不会修改其他宝宝。
 
 趋势查询参数：
 
@@ -452,7 +452,7 @@
 
 疫苗计划项包含 `name`、`short`、`age_months`、`dose_index`、`note`、`due_date`、`default_due_date`、`status`、`vaccinated_date`、`note_text`、`is_custom`。`status` 为 `done`、`overdue` 或 `upcoming`。健康随访项包含对应的 `label`、`age_months`、`premature_only`、`location`、日期、状态和备注字段。
 
-所有疫苗、健康随访和倒数日读取、写入、更新与删除均受当前婴儿或显式 `baby_id` 约束。按疫苗名称/剂次或记录 ID 操作时，不能命中其他婴儿的数据。
+所有疫苗、健康随访和倒数日读取、写入、更新与删除均受当前宝宝或显式 `baby_id` 约束。按疫苗名称/剂次或记录 ID 操作时，不能命中其他宝宝的数据。
 
 倒数日对象：
 
@@ -487,7 +487,7 @@
 
 用户密码重置会递增该用户的会话版本，使此前签发的所有网页会话失效。管理员重置自己的密码时会收到包含新会话版本的 Cookie，当前浏览器可继续使用；其他旧 Cookie 必须重新登录。操作不存在的用户返回 `404 NOT_FOUND`。
 
-统计对象覆盖全部婴儿：
+统计对象覆盖全部宝宝：
 
 ```json
 {
@@ -499,7 +499,7 @@
 }
 ```
 
-CSV 导出的列包含 `ID`、`婴儿`、`类型`、`子类型`、量、时长、颜色、性状、体温、备注和时间，并覆盖全部婴儿的记录。
+CSV 导出的列包含 `ID`、`宝宝`、`类型`、`子类型`、量、时长、颜色、性状、体温、备注和时间，并覆盖全部宝宝的记录。
 
 备份结构：
 
@@ -516,11 +516,11 @@ CSV 导出的列包含 `ID`、`婴儿`、`类型`、`子类型`、量、时长�
 }
 ```
 
-备份版本 5 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，`users` 包含 `session_version`，记录和疫苗表包含 `sync_group_id`，全部婴儿业务表都带有 `baby_id`。未知表、未知列、重复列、无效主题色或任何插入错误都会使整次恢复失败并回滚。
+备份版本 5 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，`users` 包含 `session_version`，记录和疫苗表包含 `sync_group_id`，全部宝宝业务表都带有 `baby_id`。未知表、未知列、重复列、无效主题色或任何插入错误都会使整次恢复失败并回滚。
 
-恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的婴儿；缺少 `color` 列的宝宝使用默认主题色。恢复版本 3 或更早备份时，缺少 `session_version` 的用户会获得新的失效版本，恢复操作会刷新当前管理员 Cookie，其他旧网页会话必须重新登录。备份没有婴儿表时回退到当前数据库最早创建的婴儿。版本高于 5 的备份会被拒绝。
+恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的宝宝；缺少 `color` 列的宝宝使用默认主题色。恢复版本 3 或更早备份时，缺少 `session_version` 的用户会获得新的失效版本，恢复操作会刷新当前管理员 Cookie，其他旧网页会话必须重新登录。备份没有宝宝表时回退到当前数据库最早创建的宝宝。版本高于 5 的备份会被拒绝。
 
-`POST /api/data/clear` 只清除记录表，但会覆盖全部婴儿；不清除用户、设置、成长、疫苗、健康随访和倒数日数据。
+`POST /api/data/clear` 只清除记录表，但会覆盖全部宝宝；不清除用户、设置、成长、疫苗、健康随访和倒数日数据。
 
 ## MCP 控制面 API
 
@@ -571,7 +571,7 @@ HA 读取接口同样必须鉴权，可使用有效 HA API Key 或已审批网�
 
 HA 密钥可放在 `Authorization: Bearer <KEY>`、`X-API-Key: <KEY>` 或 `?api_key=<KEY>`。推荐使用请求头，避免 Key 出现在代理日志和浏览器历史中。
 
-HA 新增入口未提供 `baby_id` 时使用最早创建的婴儿。显式传入不存在的 ID 返回 `400`；指定存在的 ID 后，状态读取和按钮写入都只操作该婴儿。传感器和按钮响应的 `attributes.baby_id` 指明实际作用域。`date` 参数必须是 `YYYY-MM-DD`，无效日期返回 `422 VALIDATION_ERROR`。
+HA 新增入口未提供 `baby_id` 时使用最早创建的宝宝。显式传入不存在的 ID 返回 `400`；指定存在的 ID 后，状态读取和按钮写入都只操作该宝宝。传感器和按钮响应的 `attributes.baby_id` 指明实际作用域。`date` 参数必须是 `YYYY-MM-DD`，无效日期返回 `422 VALIDATION_ERROR`。
 
 HA 错误响应与其他 REST API 一样使用统一 `error.code` / `error.message` 结构。按钮写入支持 `Idempotency-Key`；HA 在超时重试时应复用同一个 Key，避免同一开关事件写入多条记录。成功实体继续保留 `state` / `attributes` 结构，以兼容 Home Assistant REST 传感器和开关模板。
 

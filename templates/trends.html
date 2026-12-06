@@ -10,7 +10,7 @@
             <p class="page-subtitle trends-period-copy" id="trends-period-copy">近 14 天</p>
         </div>
         <div class="page-actions">
-            <div class="baby-switcher is-loading" data-baby-switcher role="group" aria-label="切换当前婴儿">
+            <div class="baby-switcher is-loading{% if not has_multiple_babies %} is-hidden{% endif %}" data-baby-switcher role="group" aria-label="切换当前宝宝">
                 <span class="baby-switcher-indicator" aria-hidden="true"></span>
                 <span class="baby-switcher-loading" data-baby-loading aria-live="polite">加载中</span>
             </div>

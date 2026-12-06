@@ -182,6 +182,84 @@ func TestAdminPageRendersAllCollapsibleSectionsWithSinglePrefix(t *testing.T) {
 	}
 }
 
+func TestBabySwitcherVisibilityFollowsBabyCountAcrossPages(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+	pages := []struct {
+		name string
+		path string
+	}{
+		{name: "dashboard", path: "/"},
+		{name: "trends", path: "/trends"},
+		{name: "growth", path: "/vaccine"},
+		{name: "admin", path: "/admin"},
+	}
+
+	assertHidden := func(wantHidden bool) {
+		t.Helper()
+		for _, page := range pages {
+			t.Run(page.name, func(t *testing.T) {
+				response := performRequest(application,
+					httptest.NewRequest(http.MethodGet, page.path, nil), cookie)
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s status = %d, body = %s", page.path, response.Code, response.Body.String())
+				}
+				if got := renderedBabySwitcherHidden(t, response.Body.String()); got != wantHidden {
+					t.Fatalf("%s baby switcher hidden = %t, want %t", page.path, got, wantHidden)
+				}
+			})
+		}
+	}
+
+	assertHidden(true)
+
+	created := performJSONRequest(t, application, cookie, http.MethodPost, "/api/babies",
+		`{"name":"二宝","weight":3.2}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create second baby status = %d, body = %s", created.Code, created.Body.String())
+	}
+	assertHidden(false)
+}
+
+func TestUserFacingBabyCopyAvoidsLegacyTerms(t *testing.T) {
+	application := newTestApp(t)
+	tests := []struct {
+		name string
+		path string
+	}{
+		{name: "login page", path: "/login"},
+		{name: "manifest", path: "/static/manifest.json"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := performRequest(application, httptest.NewRequest(http.MethodGet, test.path, nil), nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s status = %d, body = %s", test.path, response.Code, response.Body.String())
+			}
+			body := response.Body.String()
+			if !strings.Contains(body, "宝宝") {
+				t.Fatalf("%s does not contain baby terminology", test.path)
+			}
+			if strings.Contains(body, "\u65b0\u751f\u513f") || strings.Contains(body, "\u5a74\u513f") {
+				t.Fatalf("%s still contains legacy baby terminology", test.path)
+			}
+		})
+	}
+}
+
+func renderedBabySwitcherHidden(t *testing.T, body string) bool {
+	t.Helper()
+	marker := strings.Index(body, "data-baby-switcher")
+	if marker < 0 {
+		t.Fatal("rendered page is missing the baby switcher")
+	}
+	tagStart := strings.LastIndex(body[:marker], "<div")
+	if tagStart < 0 {
+		t.Fatal("rendered baby switcher is missing its opening element")
+	}
+	return strings.Contains(body[tagStart:marker], "is-hidden")
+}
+
 func TestStaticAssetsRequireRevalidation(t *testing.T) {
 	application := newTestApp(t)
 	response := performRequest(application,

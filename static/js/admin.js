@@ -568,11 +568,11 @@ function renderBabyList() {
     container.setAttribute('aria-busy', 'false');
     if (summary) {
         summary.textContent = _adminBabies.length <= 1
-            ? '单人模式，至少保留一个婴儿'
-            : `多婴儿模式，共 ${_adminBabies.length} 个`;
+            ? '单宝宝模式，至少保留一个宝宝'
+            : `多宝宝模式，共 ${_adminBabies.length} 个`;
     }
     if (_adminBabies.length === 0) {
-        container.innerHTML = '<p class="baby-empty">暂无婴儿资料</p>';
+        container.innerHTML = '<p class="baby-empty">暂无宝宝资料</p>';
         return;
     }
     container.innerHTML = _adminBabies.map(baby => {
@@ -618,7 +618,7 @@ function showBabyModal(babyId = 0) {
     const idInput = document.getElementById('baby-modal-id');
     if (!modal || !idInput) return;
     idInput.value = baby ? String(baby.id) : '';
-    document.getElementById('baby-modal-title').textContent = baby ? '编辑婴儿资料' : '添加婴儿';
+    document.getElementById('baby-modal-title').textContent = baby ? '编辑宝宝资料' : '添加宝宝';
     document.getElementById('baby-modal-name').value = baby?.name || '';
     document.getElementById('baby-modal-gender').value = baby?.gender || 'male';
     document.getElementById('baby-modal-birth').value = String(baby?.birth_date || getLocalDate()).slice(0, 10);
@@ -641,7 +641,7 @@ async function saveBaby() {
     const birthDate = document.getElementById('baby-modal-birth').value;
     const weight = Number(document.getElementById('baby-modal-weight').value);
     if (!name) {
-        showToast('请输入婴儿姓名');
+        showToast('请输入宝宝姓名');
         return;
     }
     if (!birthDate) {
@@ -665,7 +665,7 @@ async function saveBaby() {
             method: id ? 'PATCH' : 'POST',
             body: JSON.stringify(data),
         });
-        showToast(id ? '婴儿资料已更新' : '婴儿已添加');
+        showToast(id ? '宝宝资料已更新' : '宝宝已添加');
         closeBabyModal();
         await loadBabies();
         await loadSyncSettings();
@@ -679,8 +679,8 @@ async function deleteBaby(id) {
     const baby = _adminBabies.find(item => Number(item.id) === Number(id));
     if (!baby || _adminBabies.length <= 1) return;
     const wasActive = Number(id) === _adminActiveBabyId;
-    if (!await showConfirm(`删除 ${baby.name || '宝宝'}？该婴儿的记录、成长、疫苗、随访和倒数日都会永久删除。`, {
-        confirmText: '删除婴儿',
+    if (!await showConfirm(`删除 ${baby.name || '宝宝'}？该宝宝的记录、成长、疫苗、随访和倒数日都会永久删除。`, {
+        confirmText: '删除宝宝',
         danger: true,
     })) return;
     try {
@@ -689,7 +689,7 @@ async function deleteBaby(id) {
             BabySwitcher.activeBabyId = Number(result.active_baby_id) || BabySwitcher.activeBabyId;
             document.documentElement.dataset.activeBabyId = String(BabySwitcher.activeBabyId);
         }
-        showToast('婴儿及其关联数据已删除');
+        showToast('宝宝及其关联数据已删除');
         await loadBabies();
         await loadSyncSettings();
         focusBabyAction('[data-add-baby]');
@@ -720,14 +720,14 @@ function renderSyncTargets() {
     select.replaceChildren(...targets.map(baby => {
         const option = document.createElement('option');
         option.value = String(baby.id);
-        option.textContent = String(baby.name || `婴儿 #${baby.id}`);
+        option.textContent = String(baby.name || `宝宝 #${baby.id}`);
         option.selected = selected.has(Number(baby.id));
         return option;
     }));
     if (targets.length === 0) {
         const option = document.createElement('option');
         option.value = '';
-        option.textContent = '请先添加另一个婴儿';
+        option.textContent = '请先添加另一个宝宝';
         option.disabled = true;
         select.append(option);
     }
@@ -820,11 +820,11 @@ function updateSyncSettingsUI() {
     if (editorSummary) {
         editorSummary.textContent = enabled
             ? `${_syncSettings.record_types.length} 个项目 · ${_syncSettings.target_baby_ids.length} 个目标`
-            : '选择记录项目和目标婴儿';
+            : '选择记录项目和目标宝宝';
     }
     if (status) {
         if (!multiBaby) {
-            status.textContent = '添加第二个婴儿后可配置同时记录';
+            status.textContent = '添加第二个宝宝后可配置同时记录';
         } else if (enabled) {
             const count = _syncSettings.target_baby_ids.length;
             const actions = [
@@ -833,10 +833,10 @@ function updateSyncSettingsUI() {
                 _syncSettings.sync_deletes ? '删除' : '',
             ].filter(Boolean).join('、');
             status.textContent = _persistedSyncSettings.enabled
-                ? `已开启，${actions}将同步到 ${count} 个目标婴儿`
-                : `待保存，确认联动方式和 ${count} 个目标婴儿后开启`;
+                ? `已开启，${actions}将同步到 ${count} 个目标宝宝`
+                : `待保存，确认联动方式和 ${count} 个目标宝宝后开启`;
         } else {
-            status.textContent = '新增记录会同步到目标婴儿，可按需开启编辑和删除联动';
+            status.textContent = '新增记录会同步到目标宝宝，可按需开启编辑和删除联动';
         }
     }
 }
@@ -903,7 +903,7 @@ async function saveSyncSettings() {
     if (_syncSettingsBusy || _adminBabies.length <= 1) return;
     const settings = selectedSyncSettings(true);
     if (settings.record_types.length === 0 || settings.target_baby_ids.length === 0) {
-        showToast('开启同时记录时，请至少选择一个项目和一个目标婴儿', 'warning');
+        showToast('开启同时记录时，请至少选择一个项目和一个目标宝宝', 'warning');
         return;
     }
     await persistSyncSettings(settings, {
@@ -936,7 +936,7 @@ async function persistSyncSettings(settings, { revealEditor = false, successMess
 
 async function deleteSyncSettings() {
     if (_syncSettingsBusy || _adminBabies.length <= 1) return;
-    if (!await showConfirm('删除一键同时记录规则？已选项目和目标婴儿会被清空。', {
+    if (!await showConfirm('删除一键同时记录规则？已选项目和目标宝宝会被清空。', {
         confirmText: '删除规则',
         danger: true,
     })) return;
@@ -1019,7 +1019,7 @@ function renderLogs(logs) {
         '删除记录': 'text-red-400',
         '审批用户': 'text-blue-400',
         '修改昵称': 'text-text-secondary',
-        '修改婴儿信息': 'text-text-secondary',
+        '修改宝宝信息': 'text-text-secondary',
         '修改设置': 'text-text-secondary',
         '添加按钮': 'text-accent',
         '修改按钮': 'text-amber-400',

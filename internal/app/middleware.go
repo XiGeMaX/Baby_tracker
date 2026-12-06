@@ -118,7 +118,7 @@ func (a *App) authMiddleware(next http.Handler) http.Handler {
 		if isApproved(state.User) {
 			activeBabyID, err := a.resolveActiveBabyID(r.Context(), session.ActiveBabyID)
 			if err != nil {
-				writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+				writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 				return
 			}
 			state.ActiveBabyID = activeBabyID

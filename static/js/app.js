@@ -67,7 +67,7 @@ const BabySwitcher = {
 
     babyName(babyId) {
         const baby = this.babies.find(item => Number(item.id) === Number(babyId));
-        return baby ? String(baby.name || '宝宝') : `婴儿 #${babyId}`;
+        return baby ? String(baby.name || '宝宝') : `宝宝 #${babyId}`;
     },
 
     async load(force = false) {
@@ -105,6 +105,11 @@ const BabySwitcher = {
         root.classList.toggle('is-loading', loading);
         root.classList.toggle('is-single', !loading && total <= 1);
         root.classList.toggle('is-dense', !loading && total >= 4);
+        if (!loading) {
+            const hidden = total <= 1;
+            root.classList.toggle('is-hidden', hidden);
+            root.hidden = hidden;
+        }
         root.dataset.activeBabyId = String(current?.id || '');
         root.setAttribute('aria-busy', loading ? 'true' : 'false');
 
@@ -128,8 +133,10 @@ const BabySwitcher = {
             button.textContent = String(baby.name || '宝宝');
             button.disabled = total <= 1;
             button.setAttribute('aria-pressed', String(active));
-            button.setAttribute('aria-label', `${active ? '当前婴儿' : '切换到'} ${button.textContent}`);
-            button.title = active ? `当前婴儿：${button.textContent}` : `切换到 ${button.textContent}`;
+            button.setAttribute('aria-label', active
+                ? `当前宝宝：${button.textContent}`
+                : `切换到 ${button.textContent}`);
+            button.title = active ? `当前宝宝：${button.textContent}` : `切换到 ${button.textContent}`;
             if (active) button.setAttribute('aria-current', 'true');
             root.insertBefore(button, loadingElement || null);
         });
@@ -216,7 +223,7 @@ const BabySwitcher = {
             }));
         } catch (error) {
             this.renderAll();
-            showToast(error.message || '切换婴儿失败', 'error');
+            showToast(error.message || '切换宝宝失败', 'error');
         } finally {
             controls.forEach(control => control.classList.remove('is-busy'));
         }
@@ -227,7 +234,7 @@ const BabySwitcher = {
         this._bound = true;
         this.initTree(document);
         const loadBabies = () => this.load().catch(error => {
-            showToast(error.message || '加载婴儿列表失败', 'error');
+            showToast(error.message || '加载宝宝列表失败', 'error');
         });
         const positionControls = () => {
             document.querySelectorAll('[data-baby-switcher]').forEach(control => {
@@ -255,7 +262,7 @@ window.BabySwitcher = BabySwitcher;
 
 function syncToastSuffix(data) {
     const count = Array.isArray(data?.synced_baby_ids) ? data.synced_baby_ids.length : 0;
-    return count > 0 ? `，已同步到 ${count} 个婴儿` : '';
+    return count > 0 ? `，已同步到 ${count} 个宝宝` : '';
 }
 
 // ── Toast ─────────────────────────────────────────────────

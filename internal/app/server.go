@@ -14,7 +14,7 @@ import (
 )
 
 // Bump when browser-loaded styles or scripts change so open clients fetch matching assets.
-const assetVersion = "2026-12-06.7"
+const assetVersion = "2026-12-06.8"
 
 func (a *App) basePathMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -68,6 +68,11 @@ func (a *App) renderPage(w http.ResponseWriter, r *http.Request, page string, va
 		}
 	}
 	values["active_baby_color"] = activeBabyColor
+	babyCount, countErr := a.countRows(r.Context(), "SELECT COUNT(*) FROM babies")
+	if countErr != nil {
+		a.logger.Error("count babies for page", "page", page, "error", countErr)
+	}
+	values["has_multiple_babies"] = babyCount > 1
 	showLunar := false
 	if settings, settingsErr := a.settingsMap(r.Context()); settingsErr == nil {
 		showLunar = settings["show_lunar"] == "1"
@@ -178,9 +183,9 @@ func (a *App) staticHandler() http.Handler {
 func (a *App) serveManifest(w http.ResponseWriter, r *http.Request) {
 	base := a.cfg.BasePath
 	manifest := map[string]any{
-		"name":             "Baby Tracker - 新生儿出入量记录",
+		"name":             "Baby Tracker - 宝宝出入量记录",
 		"short_name":       "Baby Tracker",
-		"description":      "记录新生儿喂养、排泄、症状，支持奶量估算与统计趋势",
+		"description":      "记录宝宝喂养、排泄、症状，支持奶量估算与统计趋势",
 		"start_url":        base + "/",
 		"display":          "standalone",
 		"background_color": "#00e5a0",

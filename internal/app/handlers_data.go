@@ -76,7 +76,7 @@ func (a *App) exportCSV(w http.ResponseWriter, r *http.Request) {
 	var output bytes.Buffer
 	output.Write([]byte{0xEF, 0xBB, 0xBF})
 	writer := csv.NewWriter(&output)
-	_ = writer.Write([]string{"ID", "婴儿", "类型", "子类型", "量(ml)", "时长(分)", "颜色", "性状", "体温", "备注", "时间"})
+	_ = writer.Write([]string{"ID", "宝宝", "类型", "子类型", "量(ml)", "时长(分)", "颜色", "性状", "体温", "备注", "时间"})
 	for _, row := range rows {
 		typ := stringValue(row["type"])
 		subType := stringValue(row["sub_type"])
@@ -216,7 +216,7 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 		if legacyBabyID == 0 {
 			legacyBabyID, err = a.firstBabyID(r.Context())
 			if err != nil {
-				writeError(w, http.StatusBadRequest, "备份缺少可用的婴儿归属")
+				writeError(w, http.StatusBadRequest, "备份缺少可用的宝宝归属")
 				return
 			}
 		}
@@ -298,7 +298,7 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 			for _, row := range data.Rows {
 				color, colorErr := normalizeBabyColor(stringValue(row["color"]))
 				if colorErr != nil {
-					writeError(w, http.StatusBadRequest, "备份中的婴儿主题色格式无效")
+					writeError(w, http.StatusBadRequest, "备份中的宝宝主题色格式无效")
 					return
 				}
 				row["color"] = color

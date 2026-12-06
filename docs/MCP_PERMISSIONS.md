@@ -36,7 +36,7 @@ MCP 使用一个全局 Bearer API Key，不绑定具体网页用户。三档权�
 - 完全档可操作全部业务数据，但不等同于网页管理员会话。
 - 密钥、MCP 开关、MCP 权限档位和 MCP API Key 仅由管理员网页会话管理。
 - MCP 不开放 CSV 导出、备份恢复、HA 接口和 MCP 控制面接口。
-- MCP 默认使用最早创建的婴儿；宝宝相关工具支持可选 `baby_id`，显式 ID 不存在时返回错误。
+- MCP 默认使用最早创建的宝宝；宝宝相关工具支持可选 `baby_id`，显式 ID 不存在时返回错误。
 
 MCP API Key 应视为共享服务凭据。重新生成 API Key 后，旧 Key 立即失效。
 
@@ -55,7 +55,7 @@ MCP API Key 应视为共享服务凭据。重新生成 API Key 后，旧 Key 立
 
 `baby_tracker_list_records` 支持 `date` 单日查询，或使用 `start_date` 和 `end_date` 查询范围。两种方式不能同时使用。
 
-宝宝相关读写工具都接受可选 `baby_id`。省略时使用最早创建的婴儿，保持旧客户端兼容；传入不存在的 ID 会被拒绝。`baby_tracker_list_babies` 返回全部婴儿和 `default_baby_id`，可用于发现 ID。
+宝宝相关读写工具都接受可选 `baby_id`。省略时使用最早创建的宝宝，保持旧客户端兼容；传入不存在的 ID 会被拒绝。`baby_tracker_list_babies` 返回全部宝宝和 `default_baby_id`，可用于发现 ID。
 
 ## 进阶档工具
 
@@ -71,7 +71,7 @@ MCP API Key 应视为共享服务凭据。重新生成 API Key 后，旧 Key 立
 
 进阶档不能修改或删除已有记录，也不能修改宝宝资料、快捷按钮、设置或用户。
 
-MCP 新增记录、快捷按钮记录和疫苗记录会遵循网页中的“一键同时记录”配置。源婴儿始终写入；配置目标获得独立副本。相关响应通过 `synced_baby_ids` 和 `synced_record_ids` 返回本次新增副本，原有的 `record_id` 字段保持不变。
+MCP 新增记录、快捷按钮记录和疫苗记录会遵循网页中的“一键同时记录”配置。源宝宝始终写入；配置目标获得独立副本。相关响应通过 `synced_baby_ids` 和 `synced_record_ids` 返回本次新增副本，原有的 `record_id` 字段保持不变。
 
 ## 完全档工具
 
@@ -106,7 +106,7 @@ MCP 新增记录、快捷按钮记录和疫苗记录会遵循网页中的“一�
 | `baby_tracker_manage_users` | 批准、拒绝、删除、改名或重置用户密码 |
 | `baby_tracker_clear_records` | 清空全部日常记录，必须提交确认短语 `CLEAR_ALL_RECORDS` |
 
-完全档不会删除管理员账号。`baby_tracker_clear_records` 只清空 `records` 表中的日常记录，但会覆盖全部婴儿；不会清空成长、疫苗、健康随访、倒数日或用户数据。
+完全档不会删除管理员账号。`baby_tracker_clear_records` 只清空 `records` 表中的日常记录，但会覆盖全部宝宝；不会清空成长、疫苗、健康随访、倒数日或用户数据。
 
 ## 完全权限风险
 
@@ -189,7 +189,7 @@ MCP 只有在以下条件同时满足时才可访问：
 ## 当前限制
 
 - MCP 只有一个全局 API Key，没有多 Key 管理、独立吊销或过期时间。
-- 三档权限不按网页用户、宝宝或单条数据进一步细分；同一 MCP Key 在权限范围内可通过 `baby_id` 访问任意婴儿的数据。
+- 三档权限不按网页用户、宝宝或单条数据进一步细分；同一 MCP Key 在权限范围内可通过 `baby_id` 访问任意宝宝的数据。
 - MCP 控制面配置、CSV 导出、备份恢复和 HA 接口不通过 MCP 开放。
 - 没有单独的只读 API Key；只读能力由“基础”档管理。
 

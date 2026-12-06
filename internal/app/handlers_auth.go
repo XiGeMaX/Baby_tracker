@@ -48,7 +48,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	}
 	activeBabyID, err := a.firstBabyID(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	a.loginLimiter.success(rateKeys[1])

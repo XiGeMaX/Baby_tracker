@@ -645,7 +645,7 @@ func (a *App) mcpUpdateBaby(ctx context.Context, _ *mcp.CallToolRequest, input m
 	if err != nil {
 		return nil, mcpBabyUpdateOutput{}, fmt.Errorf("加载更新后的宝宝资料失败: %w", err)
 	}
-	a.addLog(ctx, mcpServiceActor(), "MCP修改婴儿信息", "baby", intValue(baby["id"]), "")
+	a.addLog(ctx, mcpServiceActor(), "MCP修改宝宝信息", "baby", intValue(baby["id"]), "")
 	return nil, mcpBabyUpdateOutput{Message: "宝宝资料已更新", Baby: updated}, nil
 }
 

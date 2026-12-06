@@ -16,11 +16,11 @@ func (a *App) getBaby(w http.ResponseWriter, r *http.Request) {
 	}
 	baby, err := a.babyDTOByID(r.Context(), babyID)
 	if isNoRows(err) {
-		writeError(w, http.StatusNotFound, "未找到婴儿信息")
+		writeError(w, http.StatusNotFound, "未找到宝宝信息")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	writeJSON(w, http.StatusOK, baby)
@@ -209,7 +209,7 @@ func (a *App) getMilkEstimate(w http.ResponseWriter, r *http.Request) {
 	}
 	babyValue, err := a.babyDTOByID(r.Context(), babyID)
 	if err != nil && !isNoRows(err) {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	var baby *babyDTO

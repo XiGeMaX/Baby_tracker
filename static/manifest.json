@@ -1,7 +1,7 @@
 {
-    "name": "Baby Tracker - 新生儿出入量记录",
+    "name": "Baby Tracker - 宝宝出入量记录",
     "short_name": "Baby Tracker",
-    "description": "记录新生儿喂养、排泄、症状，支持奶量估算与统计趋势",
+    "description": "记录宝宝喂养、排泄、症状，支持奶量估算与统计趋势",
     "start_url": "/",
     "display": "standalone",
     "background_color": "#00e5a0",

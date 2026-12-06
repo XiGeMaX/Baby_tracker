@@ -10,7 +10,7 @@
             <p id="vaccine-age" class="page-subtitle page-meta"></p>
         </div>
         <div class="growth-header-actions">
-            <div class="baby-switcher is-loading" data-baby-switcher role="group" aria-label="切换当前婴儿">
+            <div class="baby-switcher is-loading{% if not has_multiple_babies %} is-hidden{% endif %}" data-baby-switcher role="group" aria-label="切换当前宝宝">
                 <span class="baby-switcher-indicator" aria-hidden="true"></span>
                 <span class="baby-switcher-loading" data-baby-loading aria-live="polite">加载中</span>
             </div>

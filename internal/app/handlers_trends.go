@@ -428,7 +428,7 @@ func (a *App) getTrends(w http.ResponseWriter, r *http.Request) {
 	}
 	babyValue, err := a.babyDTOByID(r.Context(), babyID)
 	if err != nil && !isNoRows(err) {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		writeError(w, http.StatusInternalServerError, "加载宝宝信息失败")
 		return
 	}
 	var baby *babyDTO

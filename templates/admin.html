@@ -7,7 +7,7 @@
     <div class="page-header flex items-center justify-between">
         <h1 class="page-title text-xl font-semibold">管理</h1>
         <div class="page-actions">
-            <div class="baby-switcher is-loading" data-baby-switcher role="group" aria-label="切换当前婴儿">
+            <div class="baby-switcher is-loading{% if not has_multiple_babies %} is-hidden{% endif %}" data-baby-switcher role="group" aria-label="切换当前宝宝">
                 <span class="baby-switcher-indicator" aria-hidden="true"></span>
                 <span class="baby-switcher-loading" data-baby-loading aria-live="polite">加载中</span>
             </div>
@@ -187,7 +187,7 @@
         </details>
     </div>
 
-    <!-- 婴儿信息 -->
+    <!-- 宝宝信息 -->
     <div class="card admin-card">
         <details class="admin-details">
             <summary class="admin-details-header" aria-controls="baby-info-panel">
@@ -195,9 +195,9 @@
                     <i data-lucide="baby" class="admin-details-leading-icon text-accent flex-shrink-0"></i>
                     <span class="admin-details-copy">
                         <span class="admin-details-title-row">
-                            <span class="admin-details-title">婴儿信息</span>
+                            <span class="admin-details-title">宝宝信息</span>
                         </span>
-                        <span class="admin-details-description">管理多个婴儿、资料与同时记录</span>
+                        <span class="admin-details-description">管理多个宝宝、资料与同时记录</span>
                     </span>
                 </span>
                 <i data-lucide="chevron-down" class="w-4 h-4 text-text-muted flex-shrink-0 admin-details-icon"></i>
@@ -207,23 +207,23 @@
                     <div class="baby-management">
                         <div class="baby-management-toolbar">
                             <div>
-                                <p class="text-sm text-text-secondary font-medium">婴儿列表</p>
+                                <p class="text-sm text-text-secondary font-medium">宝宝列表</p>
                                 <p id="baby-list-summary" class="text-[11px] text-text-muted mt-0.5">正在加载</p>
                             </div>
                             <button type="button" class="btn-primary text-xs flex items-center gap-1.5" data-add-baby onclick="showBabyModal()">
                                 <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
-                                添加婴儿
+                                添加宝宝
                             </button>
                         </div>
                         <div id="baby-list" class="baby-list" role="list" aria-live="polite" aria-busy="true">
-                            <p class="baby-list-loading" role="status">正在加载婴儿列表</p>
+                            <p class="baby-list-loading" role="status">正在加载宝宝列表</p>
                         </div>
 
                         <section class="baby-sync-block" aria-labelledby="sync-settings-title">
                             <div class="baby-sync-header">
                                 <div>
                                     <h3 id="sync-settings-title" class="baby-sync-title">一键同时记录</h3>
-                                    <p id="sync-settings-status" class="baby-sync-status">新增记录会同步到目标婴儿，可按需开启编辑和删除联动</p>
+                                    <p id="sync-settings-status" class="baby-sync-status">新增记录会同步到目标宝宝，可按需开启编辑和删除联动</p>
                                 </div>
                                 <button id="sync-settings-toggle" type="button" class="admin-switch" role="switch"
                                         aria-checked="false" aria-label="开启一键同时记录" onclick="toggleSyncSettings()">
@@ -234,7 +234,7 @@
                             <details id="sync-settings-editor" class="baby-sync-editor" hidden>
                                 <summary class="baby-sync-editor-summary">
                                     <span class="baby-sync-editor-title">编辑同步配置</span>
-                                    <span id="sync-settings-editor-summary" class="baby-sync-editor-meta">选择记录项目和目标婴儿</span>
+                                    <span id="sync-settings-editor-summary" class="baby-sync-editor-meta">选择记录项目和目标宝宝</span>
                                     <i data-lucide="chevron-down" class="baby-sync-editor-icon" aria-hidden="true"></i>
                                 </summary>
                                 <div id="sync-settings-options" class="baby-sync-options">
@@ -250,7 +250,7 @@
                                     </div>
                                     <div>
                                         <label class="field-label" for="sync-target-babies">同步到</label>
-                                        <select id="sync-target-babies" class="input-field" multiple data-placeholder="选择目标婴儿">
+                                        <select id="sync-target-babies" class="input-field" multiple data-placeholder="选择目标宝宝">
                                             <option value="">加载中</option>
                                         </select>
                                     </div>
@@ -258,7 +258,7 @@
                                         <div class="baby-sync-behavior">
                                             <div class="baby-sync-behavior-copy">
                                                 <span class="baby-sync-behavior-title">同步编辑</span>
-                                                <span class="baby-sync-behavior-description">修改任一同步副本时，其他婴儿的副本一起更新</span>
+                                                <span class="baby-sync-behavior-description">修改任一同步副本时，其他宝宝的副本一起更新</span>
                                             </div>
                                             <button id="sync-edit-toggle" type="button" class="admin-switch" role="switch"
                                                     aria-checked="false" aria-label="同步编辑"
@@ -281,7 +281,7 @@
                                         </div>
                                     </div>
                                     <div class="baby-sync-actions">
-                                        <span class="baby-sync-note">源婴儿始终记录，目标婴儿收到可联动的独立副本</span>
+                                        <span class="baby-sync-note">源宝宝始终记录，目标宝宝收到可联动的独立副本</span>
                                         <div class="baby-sync-action-buttons">
                                             <button type="button" class="btn-danger text-xs" onclick="deleteSyncSettings()">删除同步规则</button>
                                             <button type="button" class="btn-primary text-xs" onclick="saveSyncSettings()">保存并开启</button>
@@ -530,10 +530,10 @@
     </div>
 </div>
 
-<!-- 婴儿资料弹窗 -->
+<!-- 宝宝资料弹窗 -->
 <div id="baby-modal" class="app-modal hidden items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="baby-modal-title">
     <div class="app-modal-panel">
-        <h3 id="baby-modal-title" class="app-modal-title mb-4">添加婴儿</h3>
+        <h3 id="baby-modal-title" class="app-modal-title mb-4">添加宝宝</h3>
         <input type="hidden" id="baby-modal-id">
         <div class="baby-editor-grid">
             <div>
