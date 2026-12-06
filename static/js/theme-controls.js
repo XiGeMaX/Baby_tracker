@@ -21,8 +21,14 @@
     const nativeInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
     const refreshQueue = new Set();
     let refreshScheduled = false;
-    let lunarFormatter = null;
+    let lunarMonthFormatter = null;
     let lunarDayFormatter = null;
+    const lunarDayNames = [
+        '',
+        '初一', '初二', '初三', '初四', '初五', '初六', '初七', '初八', '初九', '初十',
+        '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十',
+        '廿一', '廿二', '廿三', '廿四', '廿五', '廿六', '廿七', '廿八', '廿九', '三十',
+    ];
 
     function nextId(prefix) {
         idCounter += 1;
@@ -785,24 +791,28 @@
         return window.AppPreferences?.showLunar === true;
     }
 
-    function lunarDay(value, compact = false) {
+    function lunarDay(value) {
         const date = value instanceof Date ? value : parseDate(value);
         if (!date) return '';
-        if (compact) {
-            if (!lunarDayFormatter) {
-                lunarDayFormatter = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
-                    day: 'numeric',
-                });
-            }
-            return lunarDayFormatter.format(date);
-        }
-        if (!lunarFormatter) {
-            lunarFormatter = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
-                month: 'short',
+        if (!lunarDayFormatter) {
+            lunarDayFormatter = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
                 day: 'numeric',
             });
         }
-        return lunarFormatter.format(date);
+        const dayPart = lunarDayFormatter.formatToParts(date).find(part => part.type === 'day');
+        const day = Number(dayPart?.value);
+        return lunarDayNames[day] || lunarDayFormatter.format(date).replace(/日$/, '');
+    }
+
+    function lunarDate(value) {
+        const date = value instanceof Date ? value : parseDate(value);
+        if (!date) return '';
+        if (!lunarMonthFormatter) {
+            lunarMonthFormatter = new Intl.DateTimeFormat('zh-CN-u-ca-chinese', {
+                month: 'long',
+            });
+        }
+        return `${lunarMonthFormatter.format(date)}${lunarDay(date)}`;
     }
 
     function syncDate(input) {
@@ -975,10 +985,14 @@
                 if (showLunarDates()) {
                     const lunar = document.createElement('span');
                     lunar.className = 'ui-calendar-lunar';
-                    lunar.textContent = lunarDay(value, window.innerWidth <= 380);
+                    lunar.textContent = lunarDay(value);
                     button.appendChild(lunar);
                 }
-                button.setAttribute('aria-label', formatDateDisplay(value));
+                const fullLunar = showLunarDates() ? lunarDate(value) : '';
+                button.setAttribute(
+                    'aria-label',
+                    `${formatDateDisplay(value)}${fullLunar ? `，农历${fullLunar}` : ''}`
+                );
                 button.setAttribute('aria-pressed', String(value === input.value));
                 button.classList.toggle('is-today', value === today);
                 button.classList.toggle('is-selected', value === input.value);
@@ -1612,6 +1626,7 @@
         setValue: setNativeValue,
         enhance: enhanceTree,
         lunarDay,
+        lunarDate,
     };
 
     if (document.readyState === 'loading') {

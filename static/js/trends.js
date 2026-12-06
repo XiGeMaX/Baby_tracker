@@ -308,10 +308,11 @@ function renderDatePopover(trigger, inputID, focusTarget) {
         const key = toDateKey(date);
         const selected = selectedDate && toDateKey(selectedDate) === key;
         const isToday = toDateKey(todayDate) === key;
-        const lunar = lunarDateLabel(key);
+        const lunar = lunarDayLabel(key);
+        const fullLunar = lunar ? lunarDateLabel(key) : '';
         cells.push(`
             <button type="button" class="ui-calendar-day ${selected ? 'is-selected' : ''} ${isToday ? 'is-today' : ''}"
-                data-calendar-date="${key}" aria-label="${year}年${month + 1}月${day}日${lunar ? `，农历${lunar}` : ''}"
+                data-calendar-date="${key}" aria-label="${year}年${month + 1}月${day}日${fullLunar ? `，农历${fullLunar}` : ''}"
                 aria-pressed="${String(Boolean(selected))}">
                 <span class="ui-calendar-day-number">${day}</span>
                 ${lunar ? `<span class="ui-calendar-lunar">${esc(lunar)}</span>` : ''}
@@ -666,9 +667,14 @@ function toDateKey(date) {
     return `${year}-${month}-${day}`;
 }
 
-function lunarDateLabel(value) {
+function lunarDayLabel(value) {
     if (window.AppPreferences?.showLunar !== true) return '';
     return window.ThemeControls?.lunarDay?.(value) || '';
+}
+
+function lunarDateLabel(value) {
+    if (window.AppPreferences?.showLunar !== true) return '';
+    return window.ThemeControls?.lunarDate?.(value) || '';
 }
 
 document.addEventListener('click', event => {

@@ -14,7 +14,6 @@ let _vaccineSummaryTimer = null;
 let _growthTabsReady = false;
 let _growthTabAnimations = [];
 let _growthTabSwitchToken = 0;
-let _lunarCompact = window.innerWidth <= 380;
 
 function initVaccine() {
     // 重置 Tab 状态及事件委托标志，保证 SPA 重新进入时可重入
@@ -45,12 +44,6 @@ document.addEventListener('baby-tracker:preferences-changed', event => {
     if (event.detail?.show_lunar === undefined) return;
     if (document.getElementById('cal-grid')) renderCalendar();
 });
-window.addEventListener('resize', () => {
-    const compact = window.innerWidth <= 380;
-    if (compact === _lunarCompact) return;
-    _lunarCompact = compact;
-    if (window.AppPreferences?.showLunar && document.getElementById('cal-grid')) renderCalendar();
-}, { passive: true });
 
 // ── Tab 切换 ─────────────────────────────────────────────
 function switchTab(tab, options = {}) {
@@ -1255,7 +1248,10 @@ function renderCalendar() {
     for (let d = 1; d <= daysInMonth; d++) {
         const dateStr = `${calYear}-${String(calMonth+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
         const lunar = window.AppPreferences?.showLunar
-            ? window.ThemeControls?.lunarDay?.(dateStr, _lunarCompact) || ''
+            ? window.ThemeControls?.lunarDay?.(dateStr) || ''
+            : '';
+        const fullLunar = window.AppPreferences?.showLunar
+            ? window.ThemeControls?.lunarDate?.(dateStr) || ''
             : '';
         const isToday = dateStr === today;
         const isSelected = dateStr === selectedDate;
@@ -1286,7 +1282,7 @@ function renderCalendar() {
 
         html += `
             <div class="${cls}" onclick="selectDate('${dateStr}')" role="button" tabindex="0"
-                aria-label="${calYear}年${calMonth + 1}月${d}日${lunar ? `，农历${esc(lunar)}` : ''}"
+                aria-label="${calYear}年${calMonth + 1}月${d}日${fullLunar ? `，农历${esc(fullLunar)}` : ''}"
                 onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectDate('${dateStr}')}">
                 <span class="cal-day-copy">
                     <span class="cal-day-number">${d}</span>

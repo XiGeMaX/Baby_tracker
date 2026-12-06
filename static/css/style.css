@@ -5729,16 +5729,22 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
 .cal-day-lunar {
     display: block;
     max-width: 100%;
+    margin-top: 1px;
     overflow: hidden;
     color: currentColor;
     font-family: var(--font-sans);
-    font-size: 8px;
-    font-weight: var(--weight-regular);
-    line-height: 1.15;
-    opacity: 0.72;
+    font-size: 9px;
+    font-weight: var(--weight-medium);
+    line-height: 1.2;
+    opacity: 0.76;
     text-align: center;
     text-overflow: clip;
     white-space: nowrap;
+}
+
+.ui-calendar-day.is-selected .ui-calendar-lunar,
+.cal-day.selected .cal-day-lunar {
+    opacity: 0.9;
 }
 
 .cal-day-copy {
