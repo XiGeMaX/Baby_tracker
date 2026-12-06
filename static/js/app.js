@@ -43,7 +43,7 @@ const AppPreferences = {
         this.setLunar(next);
         try {
             await api('/api/settings', {
-                method: 'PUT',
+                method: 'PATCH',
                 body: JSON.stringify({ show_lunar: next ? '1' : '0' }),
             });
         } catch (error) {
@@ -195,7 +195,10 @@ const BabySwitcher = {
         const restoreFocus = Boolean(document.activeElement?.closest('[data-baby-switcher]'));
         controls.forEach(control => control.classList.add('is-busy'));
         try {
-            const data = await api(`/api/babies/${babyId}/activate`, { method: 'POST' });
+            const data = await api('/api/auth/preferences', {
+                method: 'PATCH',
+                body: JSON.stringify({ active_baby_id: babyId }),
+            });
             this.activeBabyId = Number(data.active_baby_id) || babyId;
             document.documentElement.dataset.activeBabyId = String(this.activeBabyId);
             window.BabyTheme?.apply(data.baby?.color || this.activeBaby()?.color);
@@ -402,24 +405,42 @@ function showToast(message, typeOrOptions = null) {
 // ── API Helper ───────────────────────────────────────────
 async function api(url, options = {}) {
     url = appUrl(url);
+    const method = String(options.method || 'GET').toUpperCase();
     // GET 请求加时间戳防缓存
-    if (!options.method || options.method === 'GET') {
+    if (method === 'GET') {
         const sep = url.includes('?') ? '&' : '?';
         url = `${url}${sep}_t=${Date.now()}`;
+    }
+    const headers = {
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+    };
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !headers['Idempotency-Key']) {
+        headers['Idempotency-Key'] = globalThis.crypto?.randomUUID?.()
+            || `web-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     }
     const resp = await fetch(url, {
         cache: 'no-store',
         ...options,
-        headers: {
-            'Content-Type': 'application/json',
-            ...(options.headers || {}),
-        },
+        headers,
     });
     if (!resp.ok) {
         const err = await resp.json().catch(() => ({ error: resp.statusText }));
-        throw new Error(err.error || '请求失败');
+        const message = err?.error?.message || err?.error || resp.statusText || '请求失败';
+        const apiError = new Error(message);
+        apiError.status = resp.status;
+        apiError.code = err?.error?.code;
+        apiError.details = err?.error?.details;
+        throw apiError;
     }
     return resp.json();
+}
+
+function apiItems(payload) {
+    if (Array.isArray(payload)) return payload;
+    if (Array.isArray(payload?.data)) return payload.data;
+    if (Array.isArray(payload?.babies)) return payload.babies;
+    return [];
 }
 
 // ── HTML Escape ──────────────────────────────────────────
@@ -924,7 +945,7 @@ async function _saveEditRecord(id) {
     };
 
     try {
-        const result = await api(`/api/records/${id}`, { method: 'PUT', body: JSON.stringify(data) });
+        const result = await api(`/api/records/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
         showToast('记录已更新');
         closeEditModal();
         // 将 API 返回的概览数据传递给回调，避免二次 GET 请求

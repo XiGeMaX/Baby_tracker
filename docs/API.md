@@ -8,10 +8,40 @@
 
 - API 路径均相对于应用根地址，例如 `http://127.0.0.1:8964/api/records/today`。
 - 使用反向代理子路径时，所有地址增加配置的 `BASE_PATH` 前缀，例如 `/baby-tracker/api/records/today`。
-- JSON 请求使用 `Content-Type: application/json`，响应使用 `application/json; charset=utf-8`。
+- 带请求体的 `POST`、`PUT`、`PATCH`、`DELETE` 请求必须使用 `Content-Type: application/json`；允许附加参数，例如 `application/json; charset=utf-8`。其他媒体类型返回 `415 UNSUPPORTED_MEDIA_TYPE`。备份恢复是唯一例外，必须使用 `multipart/form-data`。
 - 日期使用 `YYYY-MM-DD`，本地时间使用 `YYYY-MM-DD HH:MM:SS`，备份导出时间使用 RFC 3339。
-- 普通 JSON 请求体上限为 2 MiB；备份恢复使用 `multipart/form-data`，上限为 64 MiB。
+- 普通 JSON 请求体上限为 2 MiB；备份恢复使用 `multipart/form-data`，上限为 64 MiB。超过上限返回 `413 PAYLOAD_TOO_LARGE`。
 - API 响应默认设置 `Cache-Control: no-store`，客户端不应缓存业务数据。
+
+### JSON 与分页
+
+- 每个 JSON 请求体必须且只能包含一个 JSON 文档。未知字段、尾随 JSON、无效类型或格式错误的 JSON 返回 `400 INVALID_REQUEST`。
+- 布尔字段始终使用 JSON `true` / `false`；旧客户端提交的 `0`、`1`、`"0"`、`"1"` 仍可作为输入兼容值。
+- 列表接口使用从 1 开始的 `page` 和 `pageSize`。`page` 默认 `1`，`pageSize` 默认 `50`，最大 `200`。无法安全计算偏移量的超大 `page` 返回 `422 VALIDATION_ERROR`。
+- 分页列表统一返回：
+
+```json
+{
+  "data": [],
+  "pagination": {
+    "page": 1,
+    "pageSize": 50,
+    "totalItems": 0,
+    "totalPages": 0
+  }
+}
+```
+
+### 幂等写入
+
+创建记录、快速记录、宝宝、快速按钮、成长、疫苗、健康随访、倒数日和 HA 按钮写入支持可选的 `Idempotency-Key` 请求头。
+
+- Key 长度上限为 200 个字符，保留 30 天。
+- 相同身份、相同 Key、相同方法、路径和请求体重放原响应，并返回 `X-Idempotency-Replayed: true`。
+- 相同 Key 搭配不同请求体返回 `422 IDEMPOTENCY_KEY_REUSED`。
+- 第一个请求仍在处理中时，重复请求返回 `409 IDEMPOTENCY_REQUEST_IN_PROGRESS`。
+- 服务端持久化的请求 URI 不会保留 `api_key`、`access_token`、`token`、`password` 或 `secret` 查询参数的原值。
+- 客户端应为一次业务意图生成一个 Key，并在超时重试时重复使用同一个 Key。
 
 ### 认证总则
 
@@ -45,20 +75,34 @@
 
 ```json
 {
-  "error": "可读错误信息"
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "宝宝体重需在 0.5-10 kg 之间"
+  }
 }
 ```
 
+| 字段 | 含义 |
+|---|---|
+| `error.code` | 稳定的机器可读错误码 |
+| `error.message` | 可读错误信息 |
+| `error.details` | 可选；字段级或上下文信息 |
+
 | 状态码 | 含义 |
 |---|---|
-| `400` | 请求格式、字段或日期无效 |
+| `400` | JSON 格式错误、未知字段、尾随内容或请求结构无效 |
 | `401` | 未登录、会话失效，或 HA/MCP 密钥无效 |
 | `403` | 已登录但未审批、非管理员，或需先设置管理密码 |
-| `404` | 资源不存在 |
-| `409` | 用户名等唯一约束冲突 |
+| `404` | 资源或 API 路由不存在 |
+| `405` | 路径存在，但请求方法不受支持 |
+| `409` | 唯一约束、状态冲突、幂等请求处理中，或已接种项目不能改计划 |
+| `413` | JSON 或备份恢复请求体超过大小限制 |
+| `415` | 写请求的 `Content-Type` 不受支持 |
+| `422` | 路径、查询参数或业务字段违反格式、范围、组合或状态规则，或幂等 Key 被不同请求复用 |
+| `429` | 登录或 MCP 请求过于频繁；登录响应包含 `Retry-After` |
 | `500` | 服务端或数据库错误 |
 
-成功响应通常直接返回对象或数组；创建成功一般返回 `201`，更新和删除一般返回 `200`。布尔字段可能来自 SQLite，因此兼容表示为 JSON 布尔值或 `0/1`。
+成功响应通常直接返回对象；分页列表返回 `data` 和 `pagination`。创建成功一般返回 `201`，更新和删除一般返回 `200`。`/api/*` 下的未知路由和方法错误也使用统一 JSON 错误结构；错误响应不会暴露数据库错误或内部实现细节。
 
 ### 兼容性规则
 
@@ -85,8 +129,11 @@
 | POST | `/api/auth/logout` | 公开 | 无 | `200`，`message` |
 | POST | `/api/auth/register` | 公开 | `username`、`password`、可选 `nickname` | `201`，`message` |
 | GET | `/api/auth/me` | 可选会话 | 无 | `200`，`user` 或 `null` |
-| PUT | `/api/auth/nickname` | 已审批会话 | `nickname` | `200`，`message` |
+| PATCH | `/api/auth/nickname` | 已审批会话 | `nickname` | `200`，`message` |
+| PATCH | `/api/auth/preferences` | 已审批会话 | `active_baby_id` | `200`，更新的 `active_baby_id` |
 | POST | `/api/auth/setup-password` | 管理员会话 | `password`、`confirm_password` | `200`，`message` |
+
+`PUT /api/auth/nickname` 保留为已弃用兼容别名。
 
 认证用户对象：
 
@@ -96,20 +143,21 @@
   "username": "admin",
   "nickname": "管理员",
   "role": "admin",
-  "status": "approved"
+  "status": "approved",
+  "created_at": "2026-11-01 08:00:00"
 }
 ```
 
-密码长度为 6-128 位。注册用户名至少 3 个字符，管理员修改用户名时至少 2 个字符。注册账户默认状态为 `pending`，管理员审批后才能登录业务 API。
+密码长度为 6-128 位。注册用户名长度为 3-64 个字符，昵称最多 64 个字符；管理员修改用户名时保留至少 2 个字符的兼容下限。同一 IP 在 15 分钟内最多发起 5 次注册请求，超出后返回 `429 RATE_LIMITED` 和 `Retry-After`。注册账户默认状态为 `pending`，管理员审批后才能登录业务 API。
 
 ## 快速按钮 API
 
 | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|---|---|---|---|
-| GET | `/api/quick-buttons` | 已审批会话 | 无 | `200`，快速按钮数组 |
-| POST | `/api/quick-buttons` | 管理员 | 按钮字段 | `201`，`message` |
+| GET | `/api/quick-buttons` | 已审批会话 | 可选 `page`、`pageSize` | `200`，分页快速按钮列表 |
+| POST | `/api/quick-buttons` | 管理员 | 按钮字段 | `201`，`message`、`id` |
 | POST | `/api/quick-buttons/reorder` | 管理员 | `ids: number[]` | `200`，`message` |
-| PUT | `/api/quick-buttons/{id}` | 管理员 | 按钮字段的部分集合 | `200`，`message` |
+| PATCH | `/api/quick-buttons/{id}` | 管理员 | 按钮字段的部分集合 | `200`，`message` |
 | DELETE | `/api/quick-buttons/{id}` | 管理员 | 无 | `200`，`message` |
 | POST | `/api/quick-record/{id}` | 已审批会话 | 可选 `timestamp`、`date` | `201`，今日摘要、`record_id`，同步时含 `synced_baby_ids`、`synced_record_ids` |
 
@@ -123,13 +171,13 @@
   "label": "配方奶 60ml",
   "amount": 60,
   "sort_order": 1,
-  "is_active": 1,
+  "is_active": true,
   "food_unit": "",
   "created_at": "2026-11-23 08:00:00"
 }
 ```
 
-新增按钮时 `type`、`sub_type`、`label` 必填；可选 `amount`、`sort_order`、`food_unit`。更新时只处理提交的 `type`、`sub_type`、`label`、`amount`、`sort_order`、`is_active`、`food_unit`。普通用户只能看到启用按钮，管理员可看到全部按钮。
+新增按钮时 `type`、`sub_type`、`label` 必填；可选 `amount`、`sort_order`、`is_active`、`food_unit`。更新时只处理提交的 `type`、`sub_type`、`label`、`amount`、`sort_order`、`is_active`、`food_unit`。`PUT /api/quick-buttons/{id}` 保留为已弃用兼容别名。普通用户只能看到启用按钮，管理员可看到全部按钮。
 
 记录类型 `type` 固定为 `feed`、`excrete`、`symptom` 或 `supplement`。`sub_type` 是具体业务分类，例如 `formula`、`breast_left`、`urine`、`stool`、`solid_food`。
 
@@ -139,12 +187,12 @@
 
 | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|---|---|---|---|
-| GET | `/api/records/dates` | 已审批会话 | 无 | `200`，`YYYY-MM-DD` 数组 |
-| GET | `/api/records/today` | 已审批会话 | 可选 `date` | `200`，今日摘要 |
+| GET | `/api/records/dates` | 已审批会话 | 可选 `page`、`pageSize` | `200`，分页 `YYYY-MM-DD` 列表 |
+| GET | `/api/records/today` | 已审批会话 | 可选 `date`、`baby_id` | `200`，指定日期的摘要 |
 | GET | `/api/records/{id}` | 已审批会话 | 无 | `200`，记录对象 |
-| GET | `/api/records` | 已审批会话 | 可选 `date`、`type` | `200`，记录数组 |
+| GET | `/api/records` | 已审批会话 | 可选 `date`、`type`、`page`、`pageSize` | `200`，分页记录列表 |
 | POST | `/api/records` | 已审批会话 | 记录字段、可选 `baby_id` 查询参数 | `201`，今日摘要、`record_id`，同步时含 `synced_baby_ids`、`synced_record_ids` |
-| PUT | `/api/records/{id}` | 已审批会话 | 记录字段的部分集合、可选 `_date` | `200`，今日摘要及 `message` |
+| PATCH | `/api/records/{id}` | 已审批会话 | 记录字段的部分集合、可选 `_date` | `200`，今日摘要及 `message` |
 | DELETE | `/api/records/{id}` | 已审批会话 | 可选查询参数 `date` | `200`，今日摘要及 `message` |
 
 记录对象：
@@ -168,9 +216,9 @@
 }
 ```
 
-创建记录时 `type`、`sub_type` 必填；可选 `amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`、`_date`。`timestamp` 为空时使用服务器当前时间；`_date` 只决定响应中刷新哪一天的摘要，不写入记录。`synced_baby_ids` 是本次获得副本的目标婴儿，`synced_record_ids` 与目标顺序一一对应；未同步时省略这两个字段。
+创建记录时 `type`、`sub_type` 必填；可选 `amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`、`_date`。`amount` 必须在 0-100000 之间，`duration` 必须在 0-1440 分钟之间，`temperature` 必须在 30-45 摄氏度之间。`timestamp` 必须为 `YYYY-MM-DD HH:MM:SS`，为空时使用服务器当前时间；`_date` 只决定响应中刷新哪一天的摘要，不写入记录。`synced_baby_ids` 是本次获得副本的目标婴儿，`synced_record_ids` 与目标顺序一一对应；未同步时省略这两个字段。
 
-更新记录只修改提交的 `type`、`sub_type`、`amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`。`timestamp` 一旦提交就不能为空。
+更新记录只修改提交的 `type`、`sub_type`、`amount`、`duration`、`color`、`consistency`、`temperature`、`note`、`timestamp`、`food_unit`。`timestamp` 一旦提交就不能为空。`PUT /api/records/{id}` 保留为已弃用兼容别名，新客户端应使用 `PATCH`。
 
 今日摘要：
 
@@ -209,18 +257,20 @@
 
 | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|---|---|---|---|
-| GET | `/api/babies` | 已审批会话 | 无 | `200`，`babies`、`active_baby_id` |
+| GET | `/api/babies` | 已审批会话 | 可选 `page`、`pageSize` | `200`，分页宝宝列表、`active_baby_id` |
 | POST | `/api/babies` | 管理员 | 宝宝字段 | `201`，`baby`、`message` |
-| PUT | `/api/babies/{id}` | 管理员 | 宝宝字段的部分集合 | `200`，`baby`、`message` |
+| PATCH | `/api/babies/{id}` | 管理员 | 宝宝字段的部分集合 | `200`，`baby`、`message` |
 | DELETE | `/api/babies/{id}` | 管理员 | 无 | `200`，`active_baby_id`、`message` |
 | POST | `/api/babies/{id}/activate` | 已审批会话 | 无 | `200`，`baby`、`active_baby_id`、`message` |
 | GET | `/api/baby` | 已审批会话 | 可选 `baby_id` | `200`，宝宝对象；兼容旧接口 |
-| PUT | `/api/baby` | 管理员 | `name`、`gender`、`birth_date`、`weight`、`is_premature`、`color` | `200`，`message`；兼容旧接口 |
+| PATCH | `/api/baby` | 管理员 | `name`、`gender`、`birth_date`、`weight`、`is_premature`、`color` | `200`，`message`；兼容旧接口 |
 | GET | `/api/sync-settings` | 已审批会话 | 无 | `200`，当前源婴儿视角的同时记录配置 |
-| PUT | `/api/sync-settings` | 管理员 | `enabled`、`record_types`、`target_baby_ids` | `200`，规范化后的配置 |
+| PATCH | `/api/sync-settings` | 管理员 | `enabled`、`record_types`、`target_baby_ids` 的部分集合 | `200`，规范化后的配置 |
 | GET | `/api/settings` | 已审批会话 | 无 | `200`，键值对象；敏感密钥已过滤 |
-| PUT | `/api/settings` | 管理员；已审批用户仅可改 `show_lunar` | 非敏感设置键值对象 | `200`，`message` |
+| PATCH | `/api/settings` | 管理员；已审批用户仅可改 `show_lunar` | 非敏感设置键值对象 | `200`，`message` |
 | GET | `/api/milk-estimate` | 已审批会话 | 可选 `baby_id` | `200`，奶量估算对象 |
+
+`PUT /api/babies/{id}`、`PUT /api/baby`、`PUT /api/sync-settings` 和 `PUT /api/settings` 保留为已弃用兼容别名。
 
 宝宝对象：
 
@@ -231,13 +281,13 @@
   "gender": "male",
   "birth_date": "2026-11-01",
   "weight": 3.5,
-  "is_premature": 0,
+  "is_premature": false,
   "color": "#00e5a0",
   "created_at": "2026-11-01 08:00:00"
 }
 ```
 
-新增或更新宝宝时缺省值分别为 `name=宝宝`、`gender=male`、`birth_date=当天`、`weight=3`、`is_premature=false`、`color=#00e5a0`。`birth_date` 必须是有效日期，`weight` 必须在 0.5-10 kg 范围内，`color` 必须是 `#RRGGBB` 格式。至少保留一个婴儿，删除最后一个返回 `400`。
+新增或更新宝宝时缺省值分别为 `name=宝宝`、`gender=male`、`birth_date=当天`、`weight=3`、`is_premature=false`、`color=#00e5a0`。`birth_date` 必须是有效日期，`weight` 必须在 0.5-10 kg 范围内，`color` 必须是 `#RRGGBB` 格式。至少保留一个婴儿，删除最后一个返回 `409`。
 
 当前婴儿的主题色由 `POST /api/babies/{id}/activate` 设置到网页会话。页面首屏和切换完成后会以该颜色覆盖全局 `--c-accent` 系列变量；前端会根据当前亮色或暗色主题自动校正对比度，但 API 保存和返回的是用户原始选择的十六进制颜色。
 
@@ -247,10 +297,19 @@
 
 ```json
 {
-  "babies": [
-    {"id": 1, "name": "宝宝", "gender": "male", "birth_date": "2026-11-01", "weight": 3.5, "is_premature": 0, "color": "#00e5a0", "created_at": "2026-11-01 08:00:00"}
+  "data": [
+    {"id": 1, "name": "宝宝", "gender": "male", "birth_date": "2026-11-01", "weight": 3.5, "is_premature": false, "color": "#00e5a0", "created_at": "2026-11-01 08:00:00"}
   ],
-  "active_baby_id": 1
+  "babies": [
+    {"id": 1, "name": "宝宝", "gender": "male", "birth_date": "2026-11-01", "weight": 3.5, "is_premature": false, "color": "#00e5a0", "created_at": "2026-11-01 08:00:00"}
+  ],
+  "active_baby_id": 1,
+  "pagination": {
+    "page": 1,
+    "pageSize": 50,
+    "totalItems": 1,
+    "totalPages": 1
+  }
 }
 ```
 
@@ -266,11 +325,12 @@
 
 - `record_types` 仅允许 `feed`、`excrete`、`supplement`、`symptom`、`vaccine`，保存时去重并按固定顺序返回。
 - `target_baby_ids` 保存时去重、排序、自动排除当前源婴儿并校验每个目标存在。
-- `enabled=true` 时至少需要一个记录类型和一个有效目标，否则返回 `400`。
+- `PATCH /api/sync-settings` 只修改提交的字段；`PUT /api/sync-settings` 继续作为完整配置的兼容别名。
+- `enabled=true` 时至少需要一个记录类型和一个有效目标，否则返回 `422 VALIDATION_ERROR`。
 - `GET /api/sync-settings` 按当前源婴儿过滤目标；若切换后没有剩余目标，返回 `enabled=false` 和空目标列表，但不会改写已存储配置。
 - 同步只覆盖网页手动记录、快速按钮、网页疫苗记录、HA 和 MCP 的新增入口；只新增，不联动后续编辑或删除。
 
-`GET /api/settings` 不返回 `ha_api_key` 和 `mcp_api_key`。`PUT /api/settings` 也不接受敏感密钥；MCP 开关与权限必须使用 `/api/mcp/config`，HA 与 MCP 密钥必须使用各自的 `/api/*/api-key` 接口。管理员可更新全部非敏感设置；已审批普通用户只能更新 `show_lunar`，用于在日期选择器浮层中切换全局农历显示，提交任何其他设置键都会返回 `403`。
+`GET /api/settings` 不返回 `ha_api_key` 和 `mcp_api_key`。设置写入使用显式 allowlist，不接受敏感密钥；MCP 开关与权限必须使用 `/api/mcp/config`，HA 与 MCP 密钥必须使用各自的 `/api/*/api-key` 接口。管理员可更新全部非敏感设置；已审批普通用户只能更新 `show_lunar`，提交管理员专属设置返回 `403`，未知设置键返回 `422 VALIDATION_ERROR`。
 
 `show_lunar` 为全局农历显示设置，值为 `"1"` 或 `"0"`。开启后成长月历、趋势日期选择器和通用表单日期选择器会在公历日期下显示农历日；前端使用浏览器 `Intl.DateTimeFormat('zh-CN-u-ca-chinese')`，不依赖外部服务。
 
@@ -291,13 +351,13 @@
 
 | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|---|---|---|---|
-| GET | `/api/growth-logs` | 已审批会话 | 可选 `baby_id` | `200`，成长记录数组 |
-| POST | `/api/growth-logs` | 已审批会话 | 成长字段、可选 `baby_id` 查询参数 | `201`，`id`、`message` |
-| PUT | `/api/growth-logs/{id}` | 已审批会话 | 成长字段、可选 `baby_id` 查询参数 | `200`，`message` |
+| GET | `/api/growth-logs` | 已审批会话 | 可选 `baby_id`、`page`、`pageSize` | `200`，分页成长记录 |
+| POST | `/api/growth-logs` | 已审批会话 | 成长字段、可选 `baby_id` 查询参数 | `201`，`data`、`message` |
+| PATCH | `/api/growth-logs/{id}` | 已审批会话 | 成长字段的部分集合、可选 `baby_id` | `200`，`data`、`message` |
 | DELETE | `/api/growth-logs/{id}` | 管理员 | 可选 `baby_id` 查询参数 | `200`，`message` |
 | GET | `/api/weight-logs` | 已审批会话 | 同 `/api/growth-logs` | 兼容别名 |
 | POST | `/api/weight-logs` | 已审批会话 | 同 `/api/growth-logs` | 兼容别名 |
-| PUT | `/api/weight-logs/{id}` | 已审批会话 | 同 `/api/growth-logs` | 兼容别名 |
+| PATCH | `/api/weight-logs/{id}` | 已审批会话 | 同 `/api/growth-logs` | 兼容别名 |
 | DELETE | `/api/weight-logs/{id}` | 管理员 | 同 `/api/growth-logs` | 兼容别名 |
 | GET | `/api/stats/trends` | 已审批会话 | 趋势查询参数 | `200`，趋势对象 |
 
@@ -315,7 +375,7 @@
 }
 ```
 
-新增和更新成长记录时，`weight` 与 `height` 至少填写一个，`recorded_date` 必填，`note` 可选。体重范围为 0.1-100 kg，身高范围为 10-250 cm。更新接口当前要求提交完整有效目标状态，而不是只修改备注。最新体重只同步回该记录所属婴儿的 `babies.weight`，不会修改其他婴儿。
+新增成长记录时，`weight` 与 `height` 至少填写一个，`recorded_date` 必填，`note` 可选。体重范围为 0.1-100 kg，身高范围为 10-250 cm。`PATCH` 只修改提交的字段，并可单独更新备注、日期、体重或身高；更新后仍须至少保留一项身体指标。`PUT /api/growth-logs/{id}` 和 `PUT /api/weight-logs/{id}` 保留为已弃用兼容别名。最新体重只同步回该记录所属婴儿的 `babies.weight`，不会修改其他婴儿。
 
 趋势查询参数：
 
@@ -333,25 +393,27 @@
 
 | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|---|---|---|---|
-| GET | `/api/vaccine/schedule` | 已审批会话 | 无 | `200`，计划与概览 |
-| POST | `/api/vaccine/record` | 已审批会话 | `vaccine_name`、`dose_index`、`vaccinated_date`、可选 `note`、可选 `baby_id` 查询参数 | `200`，`message`、`record_id`，同步时含 `synced_baby_ids`、`synced_record_ids` |
-| DELETE | `/api/vaccine/record` | 已审批会话 | `vaccine_name`、`dose_index` | `200`，`message` |
-| PUT | `/api/vaccine/plan-date` | 已审批会话 | `vaccine_name`、`dose_index`、`custom_due_date` | `200`，`message` |
-| DELETE | `/api/vaccine/plan` | 已审批会话 | `vaccine_name`、`dose_index` | `200`，`message` |
-| POST | `/api/vaccine/custom-plan` | 已审批会话 | `vaccine_name`、`doses[]` | `200`，`message` |
-| DELETE | `/api/vaccine/custom-plan` | 已审批会话 | `vaccine_name`、`dose_index` | `200`，`message` |
-| GET | `/api/vaccine/dates` | 已审批会话 | 无 | `200`，`vaccinated`、`overdue`、`upcoming` 日期数组 |
-| GET | `/api/vaccine/day-records` | 已审批会话 | 可选 `date` | `200`，`vaccinated`、`planned` 数组 |
-| GET | `/api/health/schedule` | 已审批会话 | 无 | `200`，计划与概览 |
-| POST | `/api/health/record` | 已审批会话 | `label`、可选 `completed_date`、`note` | `201`，`message` |
-| DELETE | `/api/health/record` | 已审批会话 | 查询参数 `label` | `200`，`message` |
-| PUT | `/api/health/plan-date` | 已审批会话 | `label`、`custom_due_date` | `200`，`message` |
-| GET | `/api/health/dates` | 已审批会话 | 无 | `200`，`completed`、`upcoming`、`overdue` 日期数组 |
-| GET | `/api/health/day-records` | 已审批会话 | 可选 `date` | `200`，`completed`、`planned` 数组 |
-| GET | `/api/countdowns` | 已审批会话 | 无 | `200`，倒数日数组 |
+| GET | `/api/vaccines/schedule` | 已审批会话 | 可选 `baby_id` | `200`，计划与概览 |
+| POST | `/api/vaccines/records` | 已审批会话 | `vaccine_name`、`dose_index`、`vaccinated_date`、可选 `note`、可选 `baby_id` | `201`，`message`、`record_id`、`data`，同步时含 `synced_baby_ids`、`synced_record_ids` |
+| DELETE | `/api/vaccines/records` | 已审批会话 | 查询参数 `vaccine_name`、`dose_index`；无 JSON 体 | `200`，`message` |
+| PATCH | `/api/vaccines/plans` | 已审批会话 | `vaccine_name`、`dose_index`、`custom_due_date` | `200`，`message` |
+| DELETE | `/api/vaccines/plans` | 已审批会话 | 查询参数 `vaccine_name`、`dose_index`；无 JSON 体 | `200`，`message` |
+| POST | `/api/vaccines/custom-plans` | 已审批会话 | `vaccine_name`、`doses[]` | `201`，`message` |
+| DELETE | `/api/vaccines/custom-plans` | 已审批会话 | 查询参数 `vaccine_name`、`dose_index`；无 JSON 体 | `200`，`message` |
+| GET | `/api/vaccines/dates` | 已审批会话 | 无 | `200`，`vaccinated`、`overdue`、`upcoming` 日期数组 |
+| GET | `/api/vaccines/day-records` | 已审批会话 | 可选 `date` | `200`，`vaccinated`、`planned` 数组 |
+| GET | `/api/health-followups/schedule` | 已审批会话 | 可选 `baby_id` | `200`，计划与概览 |
+| POST | `/api/health-followups/records` | 已审批会话 | `label`、可选 `completed_date`、`note` | `201`，`message`、`data` |
+| DELETE | `/api/health-followups/records` | 已审批会话 | 查询参数 `label`；无 JSON 体 | `200`，`message` |
+| PATCH | `/api/health-followups/plans` | 已审批会话 | `label`、`custom_due_date` | `200`，`message` |
+| GET | `/api/health-followups/dates` | 已审批会话 | 无 | `200`，`completed`、`upcoming`、`overdue` 日期数组 |
+| GET | `/api/health-followups/day-records` | 已审批会话 | 可选 `date` | `200`，`completed`、`planned` 数组 |
+| GET | `/api/countdowns` | 已审批会话 | 可选 `page`、`pageSize` | `200`，分页倒数日列表 |
 | POST | `/api/countdowns` | 已审批会话 | `title`、`target_date`、可选 `note` | `201`，`message` |
-| PUT | `/api/countdowns/{id}` | 已审批会话 | `title`、`target_date`、可选 `note` | `200`，`message` |
+| PATCH | `/api/countdowns/{id}` | 已审批会话 | `title`、`target_date`、可选 `note` | `200`，`message` |
 | DELETE | `/api/countdowns/{id}` | 已审批会话 | 无 | `200`，`message` |
+
+旧路径 `/api/vaccine/*` 和 `/api/health/*` 继续作为已弃用兼容别名。新客户端应使用资源型 `/api/vaccines/*` 和 `/api/health-followups/*` 路径。删除记录、计划和自定义计划时参数放在查询字符串中，不再要求 JSON 请求体。`PUT /api/countdowns/{id}` 保留为已弃用兼容别名。
 
 自定义疫苗计划请求示例：
 
@@ -368,7 +430,7 @@
 }
 ```
 
-`doses[].dose_index` 小于等于 0 时按 1 处理；缺少 `due_date` 的剂次会被跳过。`due_date` 等于当天时写入已完成记录，否则写入自定义计划。
+`doses[].dose_index` 必须在 1-100 之间且同一请求内不能重复；`due_date` 必须为有效日期。`due_date` 等于当天时写入已完成记录，否则写入自定义计划。
 
 疫苗计划项包含 `name`、`short`、`age_months`、`dose_index`、`note`、`due_date`、`default_due_date`、`status`、`vaccinated_date`、`note_text`、`is_custom`。`status` 为 `done`、`overdue` 或 `upcoming`。健康随访项包含对应的 `label`、`age_months`、`premature_only`、`location`、日期、状态和备注字段。
 
@@ -391,20 +453,21 @@
 
 | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|---|---|---|---|
-| GET | `/api/users` | 管理员 | 无 | `200`，用户摘要数组 |
-| POST | `/api/users/{id}/approve` | 管理员 | 无 | `200`，`message` |
-| POST | `/api/users/{id}/reject` | 管理员 | 无 | `200`，`message` |
+| GET | `/api/users` | 管理员 | 可选 `page`、`pageSize` | `200`，分页用户摘要 |
+| PATCH | `/api/users/{id}` | 管理员 | `status`、`username`、`password` 的任意组合 | `200`，`message`、`username` |
 | DELETE | `/api/users/{id}` | 管理员 | 无 | `200`，`message`；不能删除管理员 |
-| PUT | `/api/users/{id}/password` | 管理员 | `password` | `200`，`message` |
-| PUT | `/api/users/{id}/username` | 管理员 | `username` | `200`，`message`、`username` |
-| GET | `/api/audit-logs` | 管理员 | 可选 `limit` | `200`，审计日志数组 |
+| PATCH | `/api/users/{id}/password` | 管理员 | `password` | `200`，`message`、`username` |
+| PATCH | `/api/users/{id}/username` | 管理员 | `username` | `200`，`message`、`username` |
+| GET | `/api/audit-logs` | 管理员 | 可选 `page`、`pageSize` | `200`，分页审计日志 |
 | GET | `/api/export/csv` | 管理员 | 无 | `200`，UTF-8 BOM CSV 附件 |
 | GET | `/api/backup/export` | 管理员 | 无 | `200`，JSON 备份附件 |
 | POST | `/api/backup/restore` | 管理员 | `multipart/form-data` 字段 `file` | `200`，`message`、`counts` |
-| POST | `/api/data/clear` | 管理员 | 可选 `date` 或 `_date` | `200`，今日摘要及 `message` |
+| POST | `/api/data/clear` | 管理员 | 可选查询参数 `date`，或 JSON 字段 `date` / `_date` | `200`，指定日期摘要及 `message` |
 | GET | `/api/stats` | 已审批会话 | 无 | `200`，统计对象 |
 
-用户摘要包含 `id`、`username`、`nickname`、`role`、`status`、`created_at`。审计日志 `limit` 默认 100，允许 1-500。
+用户摘要包含 `id`、`username`、`nickname`、`role`、`status`、`created_at`。`POST /api/users/{id}/approve`、`POST /api/users/{id}/reject`、`PUT /api/users/{id}/password` 和 `PUT /api/users/{id}/username` 保留为已弃用兼容别名。
+
+用户密码重置会递增该用户的会话版本，使此前签发的所有网页会话失效。管理员重置自己的密码时会收到包含新会话版本的 Cookie，当前浏览器可继续使用；其他旧 Cookie 必须重新登录。操作不存在的用户返回 `404 NOT_FOUND`。
 
 统计对象覆盖全部婴儿：
 
@@ -424,7 +487,7 @@ CSV 导出的列包含 `ID`、`婴儿`、`类型`、`子类型`、量、时长�
 
 ```json
 {
-  "version": 2,
+  "version": 4,
   "exported_at": "2026-11-23T10:00:00.123456+08:00",
   "tables": {
     "records": {
@@ -435,9 +498,9 @@ CSV 导出的列包含 `ID`、`婴儿`、`类型`、`子类型`、量、时长�
 }
 ```
 
-备份版本 3 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，全部婴儿业务表都带有 `baby_id`。未知表、未知列、重复列、无效主题色或任何插入错误都会使整次恢复失败并回滚。
+备份版本 4 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，`users` 包含 `session_version`，全部婴儿业务表都带有 `baby_id`。未知表、未知列、重复列、无效主题色或任何插入错误都会使整次恢复失败并回滚。
 
-恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的婴儿；缺少 `color` 列的宝宝使用默认主题色。备份没有婴儿表时回退到当前数据库最早创建的婴儿。版本高于 3 的备份会被拒绝。
+恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的婴儿；缺少 `color` 列的宝宝使用默认主题色。恢复版本 3 或更早备份时，缺少 `session_version` 的用户会获得新的失效版本，恢复操作会刷新当前管理员 Cookie，其他旧网页会话必须重新登录。备份没有婴儿表时回退到当前数据库最早创建的婴儿。版本高于 4 的备份会被拒绝。
 
 `POST /api/data/clear` 只清除记录表，但会覆盖全部婴儿；不清除用户、设置、成长、疫苗、健康随访和倒数日数据。
 
@@ -446,7 +509,7 @@ CSV 导出的列包含 `ID`、`婴儿`、`类型`、`子类型`、量、时长�
 | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|---|---|---|---|
 | GET | `/api/mcp/config` | 管理员 | 无 | `200`，MCP 配置对象 |
-| PUT | `/api/mcp/config` | 管理员 | `enabled`、`permission_level`、`acknowledge_full_access` | `200`，配置对象及 `message` |
+| PATCH | `/api/mcp/config` | 管理员 | `enabled`、`permission_level`、`acknowledge_full_access` | `200`，配置对象及 `message` |
 | GET | `/api/mcp/api-key` | 管理员 | 无 | `200`，`api_key` |
 | POST | `/api/mcp/api-key` | 管理员 | 无 | `200`，新的 `api_key` |
 | POST/GET/DELETE | `/mcp` | MCP API Key | MCP Streamable HTTP 请求 | MCP 协议响应 |
@@ -467,7 +530,7 @@ MCP 配置对象：
 }
 ```
 
-`permission_level` 为 `basic`、`advanced` 或 `full`。从其他档位切换到 `full` 时必须同时提交 `acknowledge_full_access: true`。`POST /api/mcp/api-key` 会轮换密钥并立即使旧密钥失效。
+`permission_level` 为 `basic`、`advanced` 或 `full`。从其他档位切换到 `full` 时必须同时提交 `acknowledge_full_access: true`。`POST /api/mcp/api-key` 会轮换密钥并立即使旧密钥失效。`PUT /api/mcp/config` 保留为已弃用兼容别名。
 
 `/mcp` 只接受 `Authorization: Bearer <MCP_API_KEY>`，不使用网页 Cookie、HA API Key 或 URL 查询参数。工具、权限边界和请求示例见 [MCP 功能与权限说明](MCP_PERMISSIONS.md)。
 
@@ -490,7 +553,9 @@ HA 读取接口同样必须鉴权，可使用有效 HA API Key 或已审批网�
 
 HA 密钥可放在 `Authorization: Bearer <KEY>`、`X-API-Key: <KEY>` 或 `?api_key=<KEY>`。推荐使用请求头，避免 Key 出现在代理日志和浏览器历史中。
 
-HA 新增入口未提供 `baby_id` 时使用最早创建的婴儿。显式传入不存在的 ID 返回 `400`；指定存在的 ID 后，状态读取和按钮写入都只操作该婴儿。传感器和按钮响应的 `attributes.baby_id` 指明实际作用域。
+HA 新增入口未提供 `baby_id` 时使用最早创建的婴儿。显式传入不存在的 ID 返回 `400`；指定存在的 ID 后，状态读取和按钮写入都只操作该婴儿。传感器和按钮响应的 `attributes.baby_id` 指明实际作用域。`date` 参数必须是 `YYYY-MM-DD`，无效日期返回 `422 VALIDATION_ERROR`。
+
+HA 错误响应与其他 REST API 一样使用统一 `error.code` / `error.message` 结构。按钮写入支持 `Idempotency-Key`；HA 在超时重试时应复用同一个 Key，避免同一开关事件写入多条记录。成功实体继续保留 `state` / `attributes` 结构，以兼容 Home Assistant REST 传感器和开关模板。
 
 传感器实体统一格式：
 

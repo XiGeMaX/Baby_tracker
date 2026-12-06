@@ -26,14 +26,19 @@ const (
 	sessionLifetime        = 30 * 24 * time.Hour
 	minPasswordLength      = 6
 	maxPasswordLength      = 128
+	minUsernameLength      = 3
+	maxUsernameLength      = 64
+	maxNicknameLength      = 64
 	passwordLengthError    = "密码长度应为 6-128 位"
 	adminPasswordLengthErr = "管理密码长度应为 6-128 位"
+	dummyPasswordHash      = "pbkdf2:sha256:600000$test-salt$a0517ff63f490f853971bb304215bd2e02e0f49196297eed927e5650c9cc7479"
 )
 
 type sessionState struct {
-	UserID       int64 `json:"user_id,omitempty"`
-	ActiveBabyID int64 `json:"active_baby_id,omitempty"`
-	ExpiresAt    int64 `json:"expires_at"`
+	UserID         int64 `json:"user_id,omitempty"`
+	ActiveBabyID   int64 `json:"active_baby_id,omitempty"`
+	SessionVersion int64 `json:"session_version,omitempty"`
+	ExpiresAt      int64 `json:"expires_at"`
 }
 
 type requestState struct {
@@ -93,6 +98,35 @@ func (a *App) setSession(w http.ResponseWriter, state sessionState) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
+}
+
+func clearSession(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (a *App) refreshSessionAfterRestore(w http.ResponseWriter, r *http.Request) {
+	state := requestStateFrom(r.Context())
+	if state == nil || state.User == nil {
+		return
+	}
+	user, err := a.loadUser(r.Context(), userID(state.User))
+	if err != nil || !isApproved(user) {
+		clearSession(w)
+		return
+	}
+	session, _ := a.sessionFromRequest(r)
+	activeBabyID := session.ActiveBabyID
+	if resolved, resolveErr := a.resolveActiveBabyID(r.Context(), activeBabyID); resolveErr == nil {
+		activeBabyID = resolved
+	}
+	a.setSession(w, sessionStateForUser(user, activeBabyID))
 }
 
 func (a *App) sign(payload []byte) []byte {
@@ -180,7 +214,17 @@ func (a *App) loadUser(ctx context.Context, id int64) (map[string]any, error) {
 	if id <= 0 {
 		return nil, errors.New("invalid user id")
 	}
-	return a.queryOne(ctx, "SELECT * FROM users WHERE id = ?", id)
+	return a.queryOne(ctx, `
+		SELECT id, username, password_hash, nickname, role, status, session_version, created_at
+		FROM users WHERE id = ?`, id)
+}
+
+func sessionStateForUser(user map[string]any, activeBabyID int64) sessionState {
+	return sessionState{
+		UserID:         userID(user),
+		ActiveBabyID:   activeBabyID,
+		SessionVersion: intValue(user["session_version"]),
+	}
 }
 
 func isApproved(user map[string]any) bool {
@@ -226,6 +270,14 @@ func (a *App) markAdminPasswordInitialized(ctx context.Context) error {
 	_, err := a.db.ExecContext(ctx,
 		"INSERT INTO settings (key, value, updated_at) VALUES ('admin_password_initialized', '1', datetime('now','localtime')) "+
 			"ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now','localtime')",
+	)
+	return err
+}
+
+func (a *App) markAdminPasswordSetupRequired(ctx context.Context) error {
+	_, err := a.db.ExecContext(ctx,
+		"INSERT INTO settings (key, value, updated_at) VALUES ('admin_password_initialized', '0', datetime('now','localtime')) "+
+			"ON CONFLICT(key) DO UPDATE SET value = '0', updated_at = datetime('now','localtime')",
 	)
 	return err
 }

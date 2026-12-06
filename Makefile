@@ -5,7 +5,7 @@ BIN_DIR ?= .build
 BIN := $(BIN_DIR)/baby-tracker
 WEB_DIR ?= $(CURDIR)
 DATA_DIR ?= $(CURDIR)/data
-LISTEN_ADDRESS ?= 0.0.0.0:8964
+LISTEN_ADDRESS ?= 127.0.0.1:8964
 PID_FILE ?= $(DATA_DIR)/baby-tracker.pid
 LOG_FILE ?= $(DATA_DIR)/baby-tracker.log
 

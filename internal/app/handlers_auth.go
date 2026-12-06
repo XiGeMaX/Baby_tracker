@@ -3,7 +3,9 @@ package app
 import (
 	"crypto/subtle"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
 
 func (a *App) login(w http.ResponseWriter, r *http.Request) {
@@ -11,12 +13,28 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := decodeJSON(w, r, &input); err != nil || strings.TrimSpace(input.Username) == "" || input.Password == "" {
-		writeError(w, http.StatusBadRequest, "请输入用户名和密码")
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	user, err := a.queryOne(r.Context(), "SELECT * FROM users WHERE username = ?", strings.TrimSpace(input.Username))
-	if err != nil || !checkPassword(stringValue(user["password_hash"]), input.Password) {
+	if strings.TrimSpace(input.Username) == "" || input.Password == "" {
+		writeValidationError(w, "请输入用户名和密码", nil)
+		return
+	}
+	input.Username = strings.TrimSpace(input.Username)
+	rateKeys := loginRateKeys(r, input.Username)
+	if allowed, retryAfter := a.loginLimiter.allow(rateKeys, time.Now()); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds()+0.999)))
+		writeError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后重试")
+		return
+	}
+	user, err := a.userByUsername(r.Context(), input.Username)
+	passwordHash := dummyPasswordHash
+	if err == nil {
+		passwordHash = stringValue(user["password_hash"])
+	}
+	if err != nil || !checkPassword(passwordHash, input.Password) {
+		a.loginLimiter.failure(rateKeys, time.Now())
 		writeError(w, http.StatusUnauthorized, "用户名或密码错误")
 		return
 	}
@@ -33,17 +51,13 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
 		return
 	}
-	a.setSession(w, sessionState{UserID: userID(user), ActiveBabyID: activeBabyID})
+	a.loginLimiter.success(rateKeys[1])
+	a.setSession(w, sessionStateForUser(user, activeBabyID))
 	a.addLog(r.Context(), user, "登录", "user", userID(user), "用户 "+stringValue(user["username"])+" 登录")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"message":        "登录成功",
 		"active_baby_id": activeBabyID,
-		"user": map[string]any{
-			"id":       user["id"],
-			"username": user["username"],
-			"nickname": user["nickname"],
-			"role":     user["role"],
-		},
+		"user":           apiUserDTOFromMap(user),
 	})
 }
 
@@ -52,14 +66,7 @@ func (a *App) logout(w http.ResponseWriter, r *http.Request) {
 	if state != nil && state.User != nil {
 		a.addLog(r.Context(), state.User, "登出", "user", userID(state.User), "用户 "+stringValue(state.User["username"])+" 登出")
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-	})
+	clearSession(w)
 	writeJSON(w, http.StatusOK, map[string]any{"message": "已退出"})
 }
 
@@ -70,7 +77,7 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 		Nickname string `json:"nickname"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请输入用户名和密码")
+		writeRequestDecodeError(w, err)
 		return
 	}
 	input.Username = strings.TrimSpace(input.Username)
@@ -78,16 +85,26 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 	if input.Nickname == "" {
 		input.Nickname = input.Username
 	}
-	if len([]rune(input.Username)) < 3 {
-		writeError(w, http.StatusBadRequest, "用户名至少3个字符")
+	usernameLength := len([]rune(input.Username))
+	if usernameLength < minUsernameLength {
+		writeValidationError(w, "用户名至少3个字符", nil)
+		return
+	}
+	if usernameLength > maxUsernameLength {
+		writeValidationError(w, "用户名不能超过64个字符", nil)
+		return
+	}
+	if len([]rune(input.Nickname)) > maxNicknameLength {
+		writeValidationError(w, "昵称不能超过64个字符", nil)
 		return
 	}
 	if !isPasswordLengthValid(input.Password) {
-		writeError(w, http.StatusBadRequest, passwordLengthError)
+		writeValidationError(w, passwordLengthError, nil)
 		return
 	}
-	if _, err := a.queryOne(r.Context(), "SELECT id FROM users WHERE username = ?", input.Username); err == nil {
-		writeError(w, http.StatusConflict, "用户名已存在")
+	if allowed, retryAfter := a.registrationLimiter.allow(requestIP(r), time.Now()); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds()+0.999)))
+		writeError(w, http.StatusTooManyRequests, "注册尝试过于频繁，请稍后重试")
 		return
 	}
 	result, err := a.db.ExecContext(r.Context(),
@@ -95,6 +112,10 @@ func (a *App) register(w http.ResponseWriter, r *http.Request) {
 		input.Username, hashPassword(input.Password), input.Nickname,
 	)
 	if err != nil {
+		if isUniqueConstraintError(err) {
+			writeErrorCode(w, http.StatusConflict, "USERNAME_ALREADY_EXISTS", "用户名已存在", nil)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "注册失败")
 		return
 	}
@@ -110,13 +131,7 @@ func (a *App) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user": map[string]any{
-			"id":       state.User["id"],
-			"username": state.User["username"],
-			"nickname": state.User["nickname"],
-			"role":     state.User["role"],
-			"status":   state.User["status"],
-		},
+		"user": apiUserDTOFromMap(state.User),
 	})
 }
 
@@ -129,16 +144,31 @@ func (a *App) updateNickname(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Nickname string `json:"nickname"`
 	}
-	if err := decodeJSON(w, r, &input); err != nil || strings.TrimSpace(input.Nickname) == "" {
-		writeError(w, http.StatusBadRequest, "昵称不能为空")
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	input.Nickname = strings.TrimSpace(input.Nickname)
+	if input.Nickname == "" {
+		writeValidationError(w, "昵称不能为空", nil)
+		return
+	}
+	if len([]rune(input.Nickname)) > maxNicknameLength {
+		writeValidationError(w, "昵称不能超过64个字符", nil)
 		return
 	}
 	oldName := stringValue(state.User["nickname"])
-	if _, err := a.db.ExecContext(r.Context(), "UPDATE users SET nickname = ? WHERE id = ?", strings.TrimSpace(input.Nickname), userID(state.User)); err != nil {
+	result, err := a.db.ExecContext(r.Context(),
+		"UPDATE users SET nickname = ? WHERE id = ?", input.Nickname, userID(state.User))
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "更新昵称失败")
 		return
 	}
-	a.addLog(r.Context(), state.User, "修改昵称", "user", userID(state.User), "'"+oldName+"' -> '"+strings.TrimSpace(input.Nickname)+"'")
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "用户不存在")
+		return
+	}
+	a.addLog(r.Context(), state.User, "修改昵称", "user", userID(state.User), "'"+oldName+"' -> '"+input.Nickname+"'")
 	writeJSON(w, http.StatusOK, map[string]any{"message": "昵称已更新"})
 }
 
@@ -153,18 +183,25 @@ func (a *App) setupAdminPassword(w http.ResponseWriter, r *http.Request) {
 		ConfirmPassword string `json:"confirm_password"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请输入管理密码")
+		writeRequestDecodeError(w, err)
 		return
 	}
 	if !isPasswordLengthValid(input.Password) {
-		writeError(w, http.StatusBadRequest, adminPasswordLengthErr)
+		writeValidationError(w, adminPasswordLengthErr, nil)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(input.Password), []byte(input.ConfirmPassword)) != 1 {
-		writeError(w, http.StatusBadRequest, "两次输入的密码不一致")
+		writeValidationError(w, "两次输入的密码不一致", nil)
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), "UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(input.Password), userID(state.User)); err != nil {
+	var sessionVersion int64
+	if err := a.db.QueryRowContext(r.Context(), `
+		UPDATE users
+		SET password_hash = ?, session_version = session_version + 1
+		WHERE id = ?
+		RETURNING session_version`,
+		hashPassword(input.Password), userID(state.User),
+	).Scan(&sessionVersion); err != nil {
 		writeError(w, http.StatusInternalServerError, "设置管理密码失败")
 		return
 	}
@@ -173,5 +210,11 @@ func (a *App) setupAdminPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.addLog(r.Context(), state.User, "设置管理密码", "user", userID(state.User), "为 "+stringValue(state.User["username"])+" 设置管理密码")
+	session, _ := a.sessionFromRequest(r)
+	a.setSession(w, sessionState{
+		UserID:         userID(state.User),
+		ActiveBabyID:   session.ActiveBabyID,
+		SessionVersion: sessionVersion,
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"message": "管理密码已设置"})
 }

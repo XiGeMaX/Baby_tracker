@@ -728,7 +728,7 @@ async function loadTrends() {
 async function loadGrowthHistory() {
     const requestID = ++_growthLogLoadSequence;
     try {
-        const rows = await api('/api/growth-logs');
+        const rows = apiItems(await api('/api/growth-logs?pageSize=200'));
         if (requestID !== _growthLogLoadSequence) return;
         _growthLogs = sortGrowthRows(Array.isArray(rows) ? rows : []);
         renderGrowthTable(_growthLogs);
@@ -1798,7 +1798,7 @@ async function saveGrowthLog(event) {
 
     try {
         await api(editing ? `/api/growth-logs/${_editingGrowthID}` : '/api/growth-logs', {
-            method: editing ? 'PUT' : 'POST',
+            method: editing ? 'PATCH' : 'POST',
             body: JSON.stringify(payload),
         });
         closeGrowthModal();

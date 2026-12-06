@@ -58,6 +58,7 @@ if [[ "${SMOKE_TEST:-0}" == "1" ]]; then
     BABY_TRACKER_WEB_DIR="${ROOT}" \
     BABY_TRACKER_DATA_DIR="${smoke_dir}/data" \
     BABY_TRACKER_LISTEN_ADDRESS="127.0.0.1:${port}" \
+    BABY_TRACKER_ADMIN_PASSWORD="smoke-initial-password" \
         "${smoke_dir}/baby-tracker" serve >"${smoke_dir}/server.log" 2>&1 &
     server_pid=$!
 
@@ -94,12 +95,13 @@ if [[ "${SMOKE_TEST:-0}" == "1" ]]; then
     curl --fail --silent --show-error \
         --cookie-jar "${smoke_dir}/cookies.txt" \
         --header "Content-Type: application/json" \
-        --data '{"username":"admin","password":"admin123"}' \
+        --data '{"username":"admin","password":"smoke-initial-password"}' \
         "http://127.0.0.1:${port}/api/auth/login" \
         >"${smoke_dir}/login.json"
 
     curl --fail --silent --show-error \
         --cookie "${smoke_dir}/cookies.txt" \
+        --cookie-jar "${smoke_dir}/cookies.txt" \
         --header "Content-Type: application/json" \
         --data '{"password":"smoke-test-password","confirm_password":"smoke-test-password"}' \
         "http://127.0.0.1:${port}/api/auth/setup-password" \

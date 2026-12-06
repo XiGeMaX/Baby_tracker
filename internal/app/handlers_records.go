@@ -21,16 +21,30 @@ func apiUser(r *http.Request) map[string]any {
 }
 
 func (a *App) getQuickButtons(w http.ResponseWriter, r *http.Request) {
-	query := "SELECT * FROM quick_buttons WHERE is_active = 1 ORDER BY sort_order, id"
-	if isAdmin(apiUser(r)) {
-		query = "SELECT * FROM quick_buttons ORDER BY sort_order, id"
+	page, pageSize, err := paginationParams(r)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
 	}
-	rows, err := a.queryMaps(r.Context(), query)
+	where := " WHERE is_active = 1"
+	args := []any{}
+	if isAdmin(apiUser(r)) {
+		where = ""
+	}
+	total, err := a.countRows(r.Context(), "SELECT COUNT(*) FROM quick_buttons"+where)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载按钮失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, rows)
+	rows, err := a.queryQuickButtonDTOs(r.Context(),
+		"SELECT "+quickButtonSelectColumns+" FROM quick_buttons"+where+
+			" ORDER BY sort_order, id LIMIT ? OFFSET ?",
+		append(args, pageSize, pageOffset(page, pageSize))...)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载按钮失败")
+		return
+	}
+	writePaginated(w, rows, total, page, pageSize)
 }
 
 func (a *App) createQuickButton(w http.ResponseWriter, r *http.Request) {
@@ -39,45 +53,66 @@ func (a *App) createQuickButton(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
+	raw, err := readJSONBody(w, r, false)
+	if err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	var input quickButtonCreateInput
+	if err := decodeJSONPayload(raw, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式无效")
 		return
 	}
-	typ := stringValue(input["type"])
-	subType := stringValue(input["sub_type"])
-	label := strings.TrimSpace(stringValue(input["label"]))
-	if !validRecordType(typ) || subType == "" || label == "" {
-		writeError(w, http.StatusBadRequest, "缺少必填字段")
+	input.Type = strings.TrimSpace(input.Type)
+	input.SubType = strings.TrimSpace(input.SubType)
+	input.Label = strings.TrimSpace(input.Label)
+	input.FoodUnit = strings.TrimSpace(input.FoodUnit)
+	if err := validateQuickButtonState(input.Type, input.SubType, input.Label, input.Amount, input.SortOrder); err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
-	sortOrder := intValue(input["sort_order"])
-	tx, err := a.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "添加按钮失败")
-		return
+	sortOrder := int64(0)
+	if input.SortOrder != nil {
+		sortOrder = *input.SortOrder
 	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(r.Context(),
-		"UPDATE quick_buttons SET sort_order = sort_order + 1 WHERE sort_order >= ?", sortOrder); err != nil {
-		writeError(w, http.StatusInternalServerError, "添加按钮失败")
-		return
+	amount := float64(0)
+	if input.Amount != nil {
+		amount = *input.Amount
 	}
-	result, err := tx.ExecContext(r.Context(),
-		"INSERT INTO quick_buttons (type, sub_type, label, amount, sort_order, is_active, food_unit) VALUES (?, ?, ?, ?, ?, 1, ?)",
-		typ, subType, label, floatValue(input["amount"]), sortOrder, stringValue(input["food_unit"]),
-	)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "添加按钮失败")
-		return
+	isActive := true
+	if input.IsActive != nil {
+		isActive = bool(*input.IsActive)
 	}
-	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "添加按钮失败")
-		return
-	}
-	id, _ := result.LastInsertId()
-	a.addLog(r.Context(), user, "添加按钮", "quick_button", id, label)
-	writeJSON(w, http.StatusCreated, map[string]any{"message": "已添加"})
+	a.runIdempotentJSON(w, r, raw, func(target http.ResponseWriter) {
+		tx, err := a.db.BeginTx(r.Context(), nil)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "添加按钮失败")
+			return
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(r.Context(),
+			"UPDATE quick_buttons SET sort_order = sort_order + 1 WHERE sort_order >= ?", sortOrder); err != nil {
+			writeError(target, http.StatusInternalServerError, "添加按钮失败")
+			return
+		}
+		result, err := tx.ExecContext(r.Context(),
+			`INSERT INTO quick_buttons
+			 (type, sub_type, label, amount, sort_order, is_active, food_unit)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			input.Type, input.SubType, input.Label, amount, sortOrder, boolToInt(isActive), input.FoodUnit,
+		)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "添加按钮失败")
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			writeError(target, http.StatusInternalServerError, "添加按钮失败")
+			return
+		}
+		id, _ := result.LastInsertId()
+		a.addLog(r.Context(), user, "添加按钮", "quick_button", id, input.Label)
+		writeJSON(target, http.StatusCreated, map[string]any{"message": "已添加", "id": id})
+	})
 }
 
 func (a *App) updateQuickButton(w http.ResponseWriter, r *http.Request) {
@@ -86,8 +121,11 @@ func (a *App) updateQuickButton(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	id := pathID(r)
-	existing, err := a.queryOne(r.Context(), "SELECT * FROM quick_buttons WHERE id = ?", id)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
+	existing, err := a.quickButtonDTOByID(r.Context(), id, false)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "按钮不存在")
 		return
@@ -96,29 +134,60 @@ func (a *App) updateQuickButton(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载按钮失败")
 		return
 	}
-	var input map[string]any
+	var input quickButtonPatchInput
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+		writeRequestDecodeError(w, err)
 		return
 	}
-
-	fields := []string{"type", "sub_type", "label", "amount", "sort_order", "is_active", "food_unit"}
-	updates := make([]string, 0, len(fields))
-	args := make([]any, 0, len(fields)+1)
-	for _, field := range fields {
-		value, ok := input[field]
-		if !ok {
-			continue
-		}
-		if field == "type" && !validRecordType(stringValue(value)) {
-			writeError(w, http.StatusBadRequest, "无效的记录类型")
+	typ, subType, label := existing.Type, existing.SubType, existing.Label
+	amount, sortOrder, isActive, foodUnit := existing.Amount, existing.SortOrder, existing.IsActive, existing.FoodUnit
+	if input.Type.Set {
+		if input.Type.Value == nil {
+			writeValidationError(w, "type 不能为 null", nil)
 			return
 		}
-		updates = append(updates, field+" = ?")
-		args = append(args, value)
+		typ = strings.TrimSpace(*input.Type.Value)
 	}
-	if len(updates) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"message": "无变更"})
+	if input.SubType.Set {
+		if input.SubType.Value == nil {
+			writeValidationError(w, "sub_type 不能为 null", nil)
+			return
+		}
+		subType = strings.TrimSpace(*input.SubType.Value)
+	}
+	if input.Label.Set {
+		if input.Label.Value == nil {
+			writeValidationError(w, "label 不能为 null", nil)
+			return
+		}
+		label = strings.TrimSpace(*input.Label.Value)
+	}
+	if input.Amount.Set {
+		if input.Amount.Value == nil {
+			writeValidationError(w, "amount 不能为 null", nil)
+			return
+		}
+		amount = *input.Amount.Value
+	}
+	if input.SortOrder.Set {
+		if input.SortOrder.Value == nil {
+			writeValidationError(w, "sort_order 不能为 null", nil)
+			return
+		}
+		sortOrder = *input.SortOrder.Value
+	}
+	if input.IsActive.Set {
+		if input.IsActive.Value == nil {
+			writeValidationError(w, "is_active 不能为 null", nil)
+			return
+		}
+		isActive = bool(*input.IsActive.Value)
+	}
+	if input.FoodUnit.Set {
+		foodUnit = optionalStringValue(input.FoodUnit.Value)
+	}
+	if err := validateQuickButtonState(typ, subType, label, &amount, &sortOrder); err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 
@@ -128,9 +197,9 @@ func (a *App) updateQuickButton(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	if rawOrder, ok := input["sort_order"]; ok {
-		oldOrder := intValue(existing["sort_order"])
-		newOrder := intValue(rawOrder)
+	if input.SortOrder.Set {
+		oldOrder := existing.SortOrder
+		newOrder := sortOrder
 		if oldOrder != newOrder {
 			if newOrder > oldOrder {
 				_, err = tx.ExecContext(r.Context(),
@@ -147,17 +216,25 @@ func (a *App) updateQuickButton(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	args = append(args, id)
-	if _, err := tx.ExecContext(r.Context(),
-		"UPDATE quick_buttons SET "+strings.Join(updates, ", ")+" WHERE id = ?", args...); err != nil {
+	result, err := tx.ExecContext(r.Context(), `
+		UPDATE quick_buttons
+		SET type = ?, sub_type = ?, label = ?, amount = ?, sort_order = ?, is_active = ?, food_unit = ?
+		WHERE id = ?`,
+		typ, subType, label, amount, sortOrder, boolToInt(isActive), foodUnit, id,
+	)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "更新按钮失败")
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "按钮不存在")
 		return
 	}
 	if err := tx.Commit(); err != nil {
 		writeError(w, http.StatusInternalServerError, "更新按钮失败")
 		return
 	}
-	a.addLog(r.Context(), user, "修改按钮", "quick_button", id, stringValue(input["label"]))
+	a.addLog(r.Context(), user, "修改按钮", "quick_button", id, label)
 	writeJSON(w, http.StatusOK, map[string]any{"message": "已更新"})
 }
 
@@ -171,8 +248,16 @@ func (a *App) reorderQuickButtons(w http.ResponseWriter, r *http.Request) {
 		IDs []int64 `json:"ids"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+		writeRequestDecodeError(w, err)
 		return
+	}
+	seen := make(map[int64]bool, len(input.IDs))
+	for _, id := range input.IDs {
+		if id <= 0 || seen[id] {
+			writeValidationError(w, "ids 必须包含不重复的正整数", nil)
+			return
+		}
+		seen[id] = true
 	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -181,9 +266,14 @@ func (a *App) reorderQuickButtons(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	for index, id := range input.IDs {
-		if _, err := tx.ExecContext(r.Context(),
-			"UPDATE quick_buttons SET sort_order = ? WHERE id = ?", index+1, id); err != nil {
+		result, err := tx.ExecContext(r.Context(),
+			"UPDATE quick_buttons SET sort_order = ? WHERE id = ?", index+1, id)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, "更新排序失败")
+			return
+		}
+		if affected, _ := result.RowsAffected(); affected == 0 {
+			writeError(w, http.StatusNotFound, "按钮不存在")
 			return
 		}
 	}
@@ -200,8 +290,15 @@ func (a *App) deleteQuickButton(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	id := pathID(r)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
 	existing, err := a.queryOne(r.Context(), "SELECT sort_order FROM quick_buttons WHERE id = ?", id)
+	if isNoRows(err) {
+		writeError(w, http.StatusNotFound, "按钮不存在")
+		return
+	}
 	if err != nil && !isNoRows(err) {
 		writeError(w, http.StatusInternalServerError, "删除按钮失败")
 		return
@@ -238,9 +335,11 @@ func (a *App) quickRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
-	id := pathID(r)
-	button, err := a.queryOne(r.Context(),
-		"SELECT * FROM quick_buttons WHERE id = ? AND is_active = 1", id)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
+	button, err := a.quickButtonDTOByID(r.Context(), id, true)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "按钮不存在")
 		return
@@ -249,44 +348,67 @@ func (a *App) quickRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载按钮失败")
 		return
 	}
-	var input map[string]any
-	_ = decodeJSON(w, r, &input)
-	timestamp := strings.TrimSpace(stringValue(input["timestamp"]))
+	raw, err := readJSONBody(w, r, true)
+	if err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	var input quickRecordInput
+	if len(raw) > 0 {
+		if err := decodeJSONPayload(raw, &input); err != nil {
+			writeError(w, http.StatusBadRequest, "请求格式无效")
+			return
+		}
+	}
+	timestamp := strings.TrimSpace(input.Timestamp)
 	if timestamp == "" {
 		timestamp = nowTimestamp()
 	}
-	targetDate := strings.TrimSpace(stringValue(input["date"]))
+	timestamp, err = parseTimestamp(timestamp)
+	if err != nil {
+		writeValidationError(w, "timestamp 格式无效，需 YYYY-MM-DD HH:MM:SS", nil)
+		return
+	}
+	targetDate := strings.TrimSpace(input.Date)
+	if targetDate != "" {
+		if _, err := parseDate(targetDate); err != nil {
+			writeValidationError(w, "date 格式无效，需 YYYY-MM-DD", nil)
+			return
+		}
+	}
 	babyID, err := a.requestScopedBabyID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(r.Context(), babyID, recordCreateValues{
-		UserID:    userID(user),
-		Type:      stringValue(button["type"]),
-		SubType:   stringValue(button["sub_type"]),
-		Amount:    nullableNumber(button["amount"]),
-		Timestamp: timestamp,
-		FoodUnit:  stringValue(button["food_unit"]),
+	a.runIdempotentJSON(w, r, raw, func(target http.ResponseWriter) {
+		recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(r.Context(), babyID, recordCreateValues{
+			UserID:    userID(user),
+			Type:      button.Type,
+			SubType:   button.SubType,
+			Amount:    pointerFloatAsAny(button.Amount),
+			Timestamp: timestamp,
+			FoodUnit:  button.FoodUnit,
+		})
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "记录失败")
+			return
+		}
+		a.addLog(r.Context(), user, "快速记录", "record", recordID,
+			fmt.Sprintf("%s @ %s", button.Label, timestamp))
+		summary, err := a.todaySummaryData(withBabyID(r.Context(), babyID), targetDate, user)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "加载今日概览失败")
+			return
+		}
+		if len(syncedBabyIDs) > 0 {
+			summary["synced_baby_ids"] = syncedBabyIDs
+			summary["synced_record_ids"] = syncedRecordIDs
+		}
+		summary["message"] = "记录成功"
+		summary["record_id"] = recordID
+		writeJSON(target, http.StatusCreated, summary)
 	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "记录失败")
-		return
-	}
-	a.addLog(r.Context(), user, "快速记录", "record", recordID,
-		fmt.Sprintf("%s @ %s", stringValue(button["label"]), timestamp))
-	summary, err := a.todaySummaryData(r.Context(), targetDate, user)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载今日概览失败")
-		return
-	}
-	if len(syncedBabyIDs) > 0 {
-		summary["synced_baby_ids"] = syncedBabyIDs
-		summary["synced_record_ids"] = syncedRecordIDs
-	}
-	summary["message"] = "记录成功"
-	summary["record_id"] = recordID
-	writeJSON(w, http.StatusCreated, summary)
 }
 
 func (a *App) recordDates(w http.ResponseWriter, r *http.Request) {
@@ -295,8 +417,21 @@ func (a *App) recordDates(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	page, pageSize, err := paginationParams(r)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
+	total, err := a.countRows(r.Context(),
+		"SELECT COUNT(DISTINCT substr(timestamp, 1, 10)) FROM records WHERE baby_id = ?", babyID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载日期失败")
+		return
+	}
 	rows, err := a.queryMaps(r.Context(),
-		"SELECT DISTINCT substr(timestamp, 1, 10) AS d FROM records WHERE baby_id = ? ORDER BY d", babyID)
+		`SELECT DISTINCT substr(timestamp, 1, 10) AS d
+		 FROM records WHERE baby_id = ? ORDER BY d LIMIT ? OFFSET ?`,
+		babyID, pageSize, pageOffset(page, pageSize))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载日期失败")
 		return
@@ -307,7 +442,7 @@ func (a *App) recordDates(w http.ResponseWriter, r *http.Request) {
 			dates = append(dates, date)
 		}
 	}
-	writeJSON(w, http.StatusOK, dates)
+	writePaginated(w, dates, total, page, pageSize)
 }
 
 func (a *App) getRecord(w http.ResponseWriter, r *http.Request) {
@@ -316,8 +451,11 @@ func (a *App) getRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	record, err := a.queryOne(r.Context(),
-		"SELECT * FROM records WHERE id = ? AND baby_id = ?", pathID(r), babyID)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
+	record, err := a.recordDTOByID(r.Context(), id, babyID)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "记录不存在")
 		return
@@ -337,28 +475,40 @@ func (a *App) getRecords(w http.ResponseWriter, r *http.Request) {
 	}
 	recordDate := queryValue(r, "date", today().Format("2006-01-02"))
 	if _, err := parseDate(recordDate); err != nil {
-		writeError(w, http.StatusBadRequest, "日期格式无效，需 YYYY-MM-DD")
+		writeValidationError(w, "日期格式无效，需 YYYY-MM-DD", nil)
 		return
 	}
 	recordType := strings.TrimSpace(r.URL.Query().Get("type"))
 	if recordType != "" && !validRecordType(recordType) {
-		writeError(w, http.StatusBadRequest, "无效的记录类型")
+		writeValidationError(w, "无效的记录类型", nil)
+		return
+	}
+	page, pageSize, err := paginationParams(r)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 	start, end := dayRange(recordDate)
-	query := "SELECT * FROM records WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ?"
+	where := " WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ?"
 	args := []any{babyID, start, end}
 	if recordType != "" {
-		query += " AND type = ?"
+		where += " AND type = ?"
 		args = append(args, recordType)
 	}
-	query += " ORDER BY timestamp DESC, id DESC"
-	rows, err := a.queryMaps(r.Context(), query, args...)
+	total, err := a.countRows(r.Context(), "SELECT COUNT(*) FROM records"+where, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载记录失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, rows)
+	query := "SELECT " + recordSelectColumns + " FROM records" + where +
+		" ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?"
+	rows, err := a.queryRecordDTOs(r.Context(),
+		query, append(args, pageSize, pageOffset(page, pageSize))...)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载记录失败")
+		return
+	}
+	writePaginated(w, rows, total, page, pageSize)
 }
 
 func (a *App) createRecord(w http.ResponseWriter, r *http.Request) {
@@ -367,61 +517,47 @@ func (a *App) createRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "缺少必填字段")
+	raw, err := readJSONBody(w, r, false)
+	if err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	typ := stringValue(input["type"])
-	subType := strings.TrimSpace(stringValue(input["sub_type"]))
-	if typ == "" || subType == "" {
-		writeError(w, http.StatusBadRequest, "缺少必填字段")
+	var input recordCreateInput
+	if err := decodeJSONPayload(raw, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式无效")
 		return
 	}
-	if !validRecordType(typ) {
-		writeError(w, http.StatusBadRequest, "无效的记录类型")
+	values, err := normalizeRecordCreateInput(input, userID(user))
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
-	}
-	timestamp := strings.TrimSpace(stringValue(input["timestamp"]))
-	if timestamp == "" {
-		timestamp = nowTimestamp()
 	}
 	babyID, err := a.requestScopedBabyID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(r.Context(), babyID, recordCreateValues{
-		UserID:      userID(user),
-		Type:        typ,
-		SubType:     subType,
-		Amount:      nullableNumber(input["amount"]),
-		Duration:    nullableNumber(input["duration"]),
-		Color:       stringValue(input["color"]),
-		Consistency: stringValue(input["consistency"]),
-		Temperature: nullableNumber(input["temperature"]),
-		Note:        stringValue(input["note"]),
-		Timestamp:   timestamp,
-		FoodUnit:    stringValue(input["food_unit"]),
+	a.runIdempotentJSON(w, r, raw, func(target http.ResponseWriter) {
+		recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(r.Context(), babyID, values)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "创建记录失败")
+			return
+		}
+		a.addLog(r.Context(), user, "创建记录", "record", recordID,
+			fmt.Sprintf("%s/%s %sml", values.Type, values.SubType, stringValue(values.Amount)))
+		summary, err := a.todaySummaryData(withBabyID(r.Context(), babyID), input.ResponseDay, user)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "加载今日概览失败")
+			return
+		}
+		if len(syncedBabyIDs) > 0 {
+			summary["synced_baby_ids"] = syncedBabyIDs
+			summary["synced_record_ids"] = syncedRecordIDs
+		}
+		summary["message"] = "记录成功"
+		summary["record_id"] = recordID
+		writeJSON(target, http.StatusCreated, summary)
 	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "创建记录失败")
-		return
-	}
-	a.addLog(r.Context(), user, "创建记录", "record", recordID,
-		fmt.Sprintf("%s/%s %sml", typ, subType, stringValue(input["amount"])))
-	summary, err := a.todaySummaryData(r.Context(), stringValue(input["_date"]), user)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载今日概览失败")
-		return
-	}
-	if len(syncedBabyIDs) > 0 {
-		summary["synced_baby_ids"] = syncedBabyIDs
-		summary["synced_record_ids"] = syncedRecordIDs
-	}
-	summary["message"] = "记录成功"
-	summary["record_id"] = recordID
-	writeJSON(w, http.StatusCreated, summary)
 }
 
 func (a *App) updateRecord(w http.ResponseWriter, r *http.Request) {
@@ -435,9 +571,11 @@ func (a *App) updateRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id := pathID(r)
-	existing, err := a.queryOne(r.Context(),
-		"SELECT * FROM records WHERE id = ? AND baby_id = ?", id, babyID)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
+	existing, err := a.recordDTOByID(r.Context(), id, babyID)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "记录不存在")
 		return
@@ -446,44 +584,39 @@ func (a *App) updateRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载记录失败")
 		return
 	}
-	var input map[string]any
+	var input recordPatchInput
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+		writeRequestDecodeError(w, err)
 		return
 	}
-	if typ, ok := input["type"]; ok && !validRecordType(stringValue(typ)) {
-		writeError(w, http.StatusBadRequest, "无效的记录类型")
+	values, err := applyRecordPatch(recordCreateValuesFromDTO(existing), input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
-	fields := []string{"type", "sub_type", "amount", "duration", "color", "consistency", "temperature", "note", "timestamp", "food_unit"}
-	updates := make([]string, 0, len(fields))
-	args := make([]any, 0, len(fields)+2)
-	for _, field := range fields {
-		value, ok := input[field]
-		if !ok {
-			continue
-		}
-		if field == "timestamp" {
-			timestamp := strings.TrimSpace(stringValue(value))
-			if timestamp == "" {
-				writeError(w, http.StatusBadRequest, "时间不能为空")
-				return
-			}
-			value = timestamp
-		}
-		updates = append(updates, field+" = ?")
-		args = append(args, value)
+	result, err := a.db.ExecContext(r.Context(), `
+		UPDATE records
+		SET type = ?, sub_type = ?, amount = ?, duration = ?, color = ?, consistency = ?,
+		    temperature = ?, note = ?, timestamp = ?, food_unit = ?
+		WHERE id = ? AND baby_id = ?`,
+		values.Type, values.SubType, values.Amount, values.Duration, values.Color,
+		values.Consistency, values.Temperature, values.Note, values.Timestamp,
+		values.FoodUnit, id, babyID,
+	)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "更新记录失败")
+		return
 	}
-	if len(updates) > 0 {
-		args = append(args, id, babyID)
-		if _, err := a.db.ExecContext(r.Context(),
-			"UPDATE records SET "+strings.Join(updates, ", ")+" WHERE id = ? AND baby_id = ?", args...); err != nil {
-			writeError(w, http.StatusInternalServerError, "更新记录失败")
-			return
-		}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "记录不存在")
+		return
 	}
-	a.addLog(r.Context(), user, "编辑记录", "record", id, recordChanges(existing, input))
-	summary, err := a.todaySummaryData(r.Context(), stringValue(input["_date"]), user)
+	a.addLog(r.Context(), user, "编辑记录", "record", id, recordChangesFromValues(existing, values))
+	responseDay := ""
+	if input.ResponseDay.Set && input.ResponseDay.Value != nil {
+		responseDay = *input.ResponseDay.Value
+	}
+	summary, err := a.todaySummaryData(withBabyID(r.Context(), babyID), responseDay, user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载今日概览失败")
 		return
@@ -503,9 +636,16 @@ func (a *App) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id := pathID(r)
-	existing, err := a.queryOne(r.Context(),
-		"SELECT * FROM records WHERE id = ? AND baby_id = ?", id, babyID)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
+	responseDate, err := dateQueryValue(r, "date", today().Format(apiDateLayout))
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
+	existing, err := a.recordDTOByID(r.Context(), id, babyID)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "记录不存在")
 		return
@@ -514,15 +654,20 @@ func (a *App) deleteRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载记录失败")
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(),
-		"DELETE FROM records WHERE id = ? AND baby_id = ?", id, babyID); err != nil {
+	result, err := a.db.ExecContext(r.Context(),
+		"DELETE FROM records WHERE id = ? AND baby_id = ?", id, babyID)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "删除记录失败")
 		return
 	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "记录不存在")
+		return
+	}
 	a.addLog(r.Context(), user, "删除记录", "record", id,
-		fmt.Sprintf("%s/%s %sml @ %s", stringValue(existing["type"]), stringValue(existing["sub_type"]),
-			stringValue(existing["amount"]), stringValue(existing["timestamp"])))
-	summary, err := a.todaySummaryData(r.Context(), strings.TrimSpace(r.URL.Query().Get("date")), user)
+		fmt.Sprintf("%s/%s %sml @ %s", existing.Type, existing.SubType,
+			stringValue(existing.Amount), existing.Timestamp))
+	summary, err := a.todaySummaryData(withBabyID(r.Context(), babyID), responseDate, user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载今日概览失败")
 		return
@@ -532,9 +677,19 @@ func (a *App) deleteRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) todaySummary(w http.ResponseWriter, r *http.Request) {
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	targetDate, err := dateQueryValue(r, "date", today().Format(apiDateLayout))
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
 	summary, err := a.todaySummaryData(
-		r.Context(),
-		strings.TrimSpace(r.URL.Query().Get("date")),
+		withBabyID(r.Context(), babyID),
+		targetDate,
 		apiUser(r),
 	)
 	if err != nil {
@@ -544,18 +699,22 @@ func (a *App) todaySummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, summary)
 }
 
-func (a *App) latestFeed(ctx context.Context) (map[string]any, error) {
+func (a *App) latestFeed(ctx context.Context) (*recordDTO, error) {
 	babyID, err := a.effectiveBabyID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	row, err := a.queryOne(ctx,
-		"SELECT * FROM records WHERE baby_id = ? AND type = 'feed' ORDER BY timestamp DESC, id DESC LIMIT 1",
-		babyID)
+	record, err := scanRecord(a.db.QueryRowContext(ctx,
+		"SELECT "+recordSelectColumns+
+			" FROM records WHERE baby_id = ? AND type = 'feed' ORDER BY timestamp DESC, id DESC LIMIT 1",
+		babyID))
 	if isNoRows(err) {
 		return nil, nil
 	}
-	return row, err
+	if err != nil {
+		return nil, err
+	}
+	return &record, nil
 }
 
 func (a *App) todaySummaryData(ctx context.Context, targetDate string, user map[string]any) (map[string]any, error) {
@@ -569,9 +728,13 @@ func (a *App) todaySummaryData(ctx context.Context, targetDate string, user map[
 	if err != nil {
 		return nil, err
 	}
-	baby, err := a.queryOne(ctx, "SELECT * FROM babies WHERE id = ?", babyID)
+	babyValue, err := a.babyDTOByID(ctx, babyID)
 	if err != nil && !isNoRows(err) {
 		return nil, err
+	}
+	var baby *babyDTO
+	if err == nil {
+		baby = &babyValue
 	}
 	settings, err := a.settingsMap(ctx)
 	if err != nil {
@@ -583,7 +746,7 @@ func (a *App) todaySummaryData(ctx context.Context, targetDate string, user map[
 	}
 	start, end := dayRange(targetDate)
 	records, err := a.queryMaps(ctx,
-		`SELECT * FROM records
+		`SELECT type, sub_type, amount FROM records
 		 WHERE baby_id = ? AND timestamp >= ? AND timestamp <= ? AND type IN ('feed', 'excrete')
 		 ORDER BY timestamp ASC, id ASC`, babyID, start, end)
 	if err != nil {
@@ -639,17 +802,19 @@ func (a *App) todaySummaryData(ctx context.Context, targetDate string, user map[
 	}
 	var lastFeedTime any
 	if lastFeed != nil {
-		lastFeedTime = lastFeed["timestamp"]
+		lastFeedTime = lastFeed.Timestamp
 	}
-	recent, err := a.queryMaps(ctx,
-		"SELECT * FROM records WHERE baby_id = ? ORDER BY timestamp DESC, id DESC LIMIT 5", babyID)
+	recent, err := a.queryRecordDTOs(ctx,
+		"SELECT "+recordSelectColumns+
+			" FROM records WHERE baby_id = ? ORDER BY timestamp DESC, id DESC LIMIT 5", babyID)
 	if err != nil {
 		return nil, err
 	}
-	buttons := make([]map[string]any, 0)
+	buttons := make([]quickButtonDTO, 0)
 	if isApproved(user) {
-		buttons, err = a.queryMaps(ctx,
-			"SELECT * FROM quick_buttons WHERE is_active = 1 ORDER BY sort_order, id")
+		buttons, err = a.queryQuickButtonDTOs(ctx,
+			"SELECT "+quickButtonSelectColumns+
+				" FROM quick_buttons WHERE is_active = 1 ORDER BY sort_order, id")
 		if err != nil {
 			return nil, err
 		}
@@ -687,7 +852,7 @@ func (a *App) settingsMap(ctx context.Context) (map[string]string, error) {
 	return settings, nil
 }
 
-func estimateMilk(baby map[string]any, settings map[string]string) (map[string]any, error) {
+func estimateMilk(baby *babyDTO, settings map[string]string) (map[string]any, error) {
 	coefficients := map[string]float64{
 		"day0": 60, "day1": 60, "day2_3": 80, "day4_7": 100, "day8_14": 120,
 		"day15_28": 135, "month1_3": 150, "month4_6": 150, "month4_6_cap": 900,
@@ -720,13 +885,13 @@ func estimateMilk(baby map[string]any, settings map[string]string) (map[string]a
 		target = parsed
 		method = "custom"
 		detail = fmt.Sprintf("自定义目标: %.0fml/天", target)
-	} else if baby != nil && floatValue(baby["weight"]) > 0 {
-		birthDate, err := parseDate(stringValue(baby["birth_date"]))
+	} else if baby != nil && baby.Weight > 0 {
+		birthDate, err := parseDate(baby.BirthDate)
 		if err != nil {
 			return nil, fmt.Errorf("invalid birth date: %w", err)
 		}
 		ageDays := int(today().Sub(birthDate).Hours() / 24)
-		weight := floatValue(baby["weight"])
+		weight := baby.Weight
 		coefficientFor := func(age int, key, label string) (float64, string, string) {
 			coefficient := coefficients[key]
 			value := weight * coefficient
@@ -796,20 +961,25 @@ func estimateMilk(baby map[string]any, settings map[string]string) (map[string]a
 	}, nil
 }
 
-func recordChanges(existing, input map[string]any) string {
-	fields := []string{"type", "sub_type", "amount", "duration", "color", "consistency", "temperature", "note", "timestamp", "food_unit"}
-	changes := make([]string, 0, len(fields))
-	for _, field := range fields {
-		value, ok := input[field]
-		if !ok {
-			continue
-		}
-		oldValue := stringValue(existing[field])
-		newValue := stringValue(value)
-		if oldValue != newValue {
-			changes = append(changes, fmt.Sprintf("%s: '%s'->'%s'", field, oldValue, newValue))
+func recordChangesFromValues(existing recordDTO, updated recordCreateValues) string {
+	changes := make([]string, 0, 9)
+	appendChange := func(field string, oldValue, newValue any) {
+		oldText := stringValue(oldValue)
+		newText := stringValue(newValue)
+		if oldText != newText {
+			changes = append(changes, fmt.Sprintf("%s: '%s'->'%s'", field, oldText, newText))
 		}
 	}
+	appendChange("type", existing.Type, updated.Type)
+	appendChange("sub_type", existing.SubType, updated.SubType)
+	appendChange("amount", optionalFloatValue(existing.Amount), updated.Amount)
+	appendChange("duration", optionalIntValue(existing.Duration), updated.Duration)
+	appendChange("color", existing.Color, updated.Color)
+	appendChange("consistency", existing.Consistency, updated.Consistency)
+	appendChange("temperature", optionalFloatValue(existing.Temperature), updated.Temperature)
+	appendChange("note", existing.Note, updated.Note)
+	appendChange("timestamp", existing.Timestamp, updated.Timestamp)
+	appendChange("food_unit", existing.FoodUnit, updated.FoodUnit)
 	if len(changes) == 0 {
 		return "无变更"
 	}
@@ -822,6 +992,17 @@ func nullableNumber(value any) any {
 		return nil
 	}
 	return floatValue(value)
+}
+
+func pointerFloatAsAny(value float64) any {
+	return value
+}
+
+func boolToInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func dayRange(date string) (string, string) {

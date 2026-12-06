@@ -82,17 +82,18 @@ var healthFollowupSchedule = []healthDefinition{
 }
 
 func (a *App) getVaccineSchedule(w http.ResponseWriter, r *http.Request) {
-	schedule, overview, message, err := a.vaccineScheduleData(r.Context())
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	schedule, overview, message, err := a.vaccineScheduleData(withBabyID(r.Context(), babyID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载疫苗计划失败")
 		return
 	}
 	if message != "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"error":    message,
-			"schedule": []any{},
-			"overview": nil,
-		})
+		writeErrorCode(w, http.StatusUnprocessableEntity, "BABY_PROFILE_INCOMPLETE", message, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -106,14 +107,14 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 	if err != nil {
 		return nil, nil, "", err
 	}
-	baby, err := a.queryOne(ctx, "SELECT * FROM babies WHERE id = ?", babyID)
+	baby, err := a.babyDTOByID(ctx, babyID)
 	if err != nil && !isNoRows(err) {
 		return nil, nil, "", err
 	}
-	if baby == nil || strings.TrimSpace(stringValue(baby["birth_date"])) == "" {
+	if isNoRows(err) || strings.TrimSpace(baby.BirthDate) == "" {
 		return nil, nil, "请先设置宝宝出生日期", nil
 	}
-	birth, err := parseDate(stringValue(baby["birth_date"]))
+	birth, err := parseDate(baby.BirthDate)
 	if err != nil {
 		return nil, nil, "出生日期格式无效", nil
 	}
@@ -122,7 +123,8 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 	ageMonths := float64(ageDays) / 30.44
 
 	recordRows, err := a.queryMaps(ctx,
-		"SELECT * FROM vaccine_records WHERE baby_id = ? ORDER BY vaccinated_date, id", babyID)
+		`SELECT id, baby_id, vaccine_name, dose_index, vaccinated_date, COALESCE(note, ''), created_at
+		 FROM vaccine_records WHERE baby_id = ? ORDER BY vaccinated_date, id`, babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -131,7 +133,7 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 		recordMap[doseKey(stringValue(row["vaccine_name"]), intValue(row["dose_index"]))] = row
 	}
 	overrideRows, err := a.queryMaps(ctx,
-		"SELECT * FROM vaccine_plan_overrides WHERE baby_id = ?", babyID)
+		"SELECT baby_id, vaccine_name, dose_index, custom_due_date FROM vaccine_plan_overrides WHERE baby_id = ?", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -141,7 +143,7 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 			stringValue(row["custom_due_date"])
 	}
 	deletedRows, err := a.queryMaps(ctx,
-		"SELECT * FROM vaccine_plan_deleted WHERE baby_id = ?", babyID)
+		"SELECT baby_id, vaccine_name, dose_index FROM vaccine_plan_deleted WHERE baby_id = ?", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -150,7 +152,8 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 		deleted[doseKey(stringValue(row["vaccine_name"]), intValue(row["dose_index"]))] = true
 	}
 	customRows, err := a.queryMaps(ctx,
-		"SELECT * FROM vaccine_custom_plans WHERE baby_id = ? ORDER BY due_date, id", babyID)
+		`SELECT id, baby_id, vaccine_name, dose_index, due_date, COALESCE(note, ''), created_at
+		 FROM vaccine_custom_plans WHERE baby_id = ? ORDER BY due_date, id`, babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -317,20 +320,19 @@ func (a *App) addVaccineRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+	raw, err := readJSONBody(w, r, false)
+	if err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	name := strings.TrimSpace(stringValue(input["vaccine_name"]))
-	doseIndex := intValue(input["dose_index"])
-	vaccinatedDate := strings.TrimSpace(stringValue(input["vaccinated_date"]))
-	if name == "" || doseIndex <= 0 || vaccinatedDate == "" {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+	var input vaccineRecordInput
+	if err := decodeJSONPayload(raw, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式无效")
 		return
 	}
-	if _, err := parseDate(vaccinatedDate); err != nil {
-		writeError(w, http.StatusBadRequest, "接种日期格式无效")
+	input, err = normalizeVaccineRecordInput(input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 	babyID, err := a.requestScopedBabyID(r)
@@ -338,21 +340,33 @@ func (a *App) addVaccineRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createVaccineRecordSynced(
-		r.Context(), babyID, name, int(doseIndex), vaccinatedDate, stringValue(input["note"]),
-	)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "记录疫苗失败")
-		return
-	}
-	a.addLog(r.Context(), user, "记录疫苗", "vaccine", 0,
-		fmt.Sprintf("%s第%d剂", name, doseIndex))
-	response := map[string]any{"message": "已记录", "record_id": recordID}
-	if len(syncedBabyIDs) > 0 {
-		response["synced_baby_ids"] = syncedBabyIDs
-		response["synced_record_ids"] = syncedRecordIDs
-	}
-	writeJSON(w, http.StatusOK, response)
+	a.runIdempotentJSON(w, r, raw, func(target http.ResponseWriter) {
+		recordID, syncedBabyIDs, syncedRecordIDs, err := a.createVaccineRecordSynced(
+			r.Context(), babyID, input.VaccineName, int(input.DoseIndex),
+			input.VaccinatedDate, input.Note,
+		)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "记录疫苗失败")
+			return
+		}
+		a.addLog(r.Context(), user, "记录疫苗", "vaccine", recordID,
+			fmt.Sprintf("%s第%d剂", input.VaccineName, input.DoseIndex))
+		response := map[string]any{
+			"message":   "已记录",
+			"record_id": recordID,
+			"data": map[string]any{
+				"vaccine_name":    input.VaccineName,
+				"dose_index":      input.DoseIndex,
+				"vaccinated_date": input.VaccinatedDate,
+				"note":            input.Note,
+			},
+		}
+		if len(syncedBabyIDs) > 0 {
+			response["synced_baby_ids"] = syncedBabyIDs
+			response["synced_record_ids"] = syncedRecordIDs
+		}
+		writeJSON(target, http.StatusCreated, response)
+	})
 }
 
 func (a *App) deleteVaccineRecord(w http.ResponseWriter, r *http.Request) {
@@ -361,22 +375,40 @@ func (a *App) deleteVaccineRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+	var input struct {
+		VaccineName string `json:"vaccine_name"`
+		DoseIndex   int64  `json:"dose_index"`
+	}
+	if err := decodePathOrOptionalJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	name := strings.TrimSpace(stringValue(input["vaccine_name"]))
-	doseIndex := intValue(input["dose_index"])
+	name := firstQueryValue(r, "vaccine_name", "vaccineName")
+	if name == "" {
+		name = strings.TrimSpace(input.VaccineName)
+	}
+	doseIndex := firstQueryInt(r, "dose_index", "doseIndex")
+	if doseIndex <= 0 {
+		doseIndex = input.DoseIndex
+	}
+	if name == "" || doseIndex <= 0 {
+		writeValidationError(w, "vaccine_name 和 dose_index 必须是有效值", nil)
+		return
+	}
 	babyID, err := a.requestScopedBabyID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(),
+	result, err := a.db.ExecContext(r.Context(),
 		"DELETE FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-		babyID, name, doseIndex); err != nil {
+		babyID, name, doseIndex)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "删除疫苗记录失败")
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "疫苗记录不存在")
 		return
 	}
 	a.addLog(r.Context(), user, "删除疫苗记录", "vaccine", 0,
@@ -390,20 +422,14 @@ func (a *App) updateVaccinePlanDate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
+	var input vaccinePlanInput
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+		writeRequestDecodeError(w, err)
 		return
 	}
-	name := strings.TrimSpace(stringValue(input["vaccine_name"]))
-	doseIndex := intValue(input["dose_index"])
-	customDueDate := strings.TrimSpace(stringValue(input["custom_due_date"]))
-	if name == "" || doseIndex <= 0 || customDueDate == "" {
-		writeError(w, http.StatusBadRequest, "参数不完整")
-		return
-	}
-	if _, err := parseDate(customDueDate); err != nil {
-		writeError(w, http.StatusBadRequest, "计划日期格式无效")
+	input, err := normalizeVaccinePlanInput(input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 	babyID, err := a.requestScopedBabyID(r)
@@ -411,31 +437,48 @@ func (a *App) updateVaccinePlanDate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	record, _ := a.queryOne(r.Context(),
-		"SELECT id FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-		babyID, name, doseIndex)
-	if record != nil {
-		writeError(w, http.StatusBadRequest, "已接种的项目不能修改计划日期")
+	var recordID int64
+	err = a.db.QueryRowContext(r.Context(),
+		"SELECT id FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ? LIMIT 1",
+		babyID, input.VaccineName, input.DoseIndex).Scan(&recordID)
+	if err == nil {
+		writeError(w, http.StatusConflict, "已接种的项目不能修改计划日期")
 		return
 	}
-	custom, _ := a.queryOne(r.Context(),
-		"SELECT id FROM vaccine_custom_plans WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-		babyID, name, doseIndex)
-	if custom != nil {
-		_, err = a.db.ExecContext(r.Context(),
+	if !isNoRows(err) {
+		writeError(w, http.StatusInternalServerError, "加载疫苗计划失败")
+		return
+	}
+	var customID int64
+	err = a.db.QueryRowContext(r.Context(),
+		"SELECT id FROM vaccine_custom_plans WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ? LIMIT 1",
+		babyID, input.VaccineName, input.DoseIndex).Scan(&customID)
+	if err == nil {
+		result, updateErr := a.db.ExecContext(r.Context(),
 			"UPDATE vaccine_custom_plans SET due_date = ? WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-			customDueDate, babyID, name, doseIndex)
-	} else {
+			input.CustomDueDate, babyID, input.VaccineName, input.DoseIndex)
+		if updateErr != nil {
+			writeError(w, http.StatusInternalServerError, "修改计划日期失败")
+			return
+		}
+		if affected, _ := result.RowsAffected(); affected == 0 {
+			writeError(w, http.StatusNotFound, "疫苗计划不存在")
+			return
+		}
+	} else if isNoRows(err) {
 		_, err = a.db.ExecContext(r.Context(),
 			"INSERT OR REPLACE INTO vaccine_plan_overrides (baby_id, vaccine_name, dose_index, custom_due_date) VALUES (?, ?, ?, ?)",
-			babyID, name, doseIndex, customDueDate)
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "修改计划日期失败")
+			babyID, input.VaccineName, input.DoseIndex, input.CustomDueDate)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "修改计划日期失败")
+			return
+		}
+	} else {
+		writeError(w, http.StatusInternalServerError, "加载疫苗计划失败")
 		return
 	}
 	a.addLog(r.Context(), user, "修改计划日期", "vaccine", 0,
-		fmt.Sprintf("%s第%d剂 → %s", name, doseIndex, customDueDate))
+		fmt.Sprintf("%s第%d剂 → %s", input.VaccineName, input.DoseIndex, input.CustomDueDate))
 	writeJSON(w, http.StatusOK, map[string]any{"message": "计划日期已更新"})
 }
 
@@ -445,15 +488,24 @@ func (a *App) deleteVaccinePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+	var input struct {
+		VaccineName string `json:"vaccine_name"`
+		DoseIndex   int64  `json:"dose_index"`
+	}
+	if err := decodePathOrOptionalJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	name := strings.TrimSpace(stringValue(input["vaccine_name"]))
-	doseIndex := intValue(input["dose_index"])
+	name := firstQueryValue(r, "vaccine_name", "vaccineName")
+	if name == "" {
+		name = strings.TrimSpace(input.VaccineName)
+	}
+	doseIndex := firstQueryInt(r, "dose_index", "doseIndex")
+	if doseIndex <= 0 {
+		doseIndex = input.DoseIndex
+	}
 	if name == "" || doseIndex <= 0 {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+		writeValidationError(w, "vaccine_name 和 dose_index 必须是有效值", nil)
 		return
 	}
 	babyID, err := a.requestScopedBabyID(r)
@@ -461,11 +513,20 @@ func (a *App) deleteVaccinePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	record, _ := a.queryOne(r.Context(),
-		"SELECT id FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-		babyID, name, doseIndex)
-	if record != nil {
-		writeError(w, http.StatusBadRequest, "已接种的项目不能删除")
+	var recordID int64
+	err = a.db.QueryRowContext(r.Context(),
+		"SELECT id FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ? LIMIT 1",
+		babyID, name, doseIndex).Scan(&recordID)
+	if err == nil {
+		writeError(w, http.StatusConflict, "已接种的项目不能删除")
+		return
+	}
+	if !isNoRows(err) {
+		writeError(w, http.StatusInternalServerError, "加载疫苗计划失败")
+		return
+	}
+	if !isStandardVaccineDose(name, doseIndex) {
+		writeError(w, http.StatusNotFound, "疫苗计划不存在")
 		return
 	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -500,21 +561,19 @@ func (a *App) addVaccineCustomPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input struct {
-		VaccineName string           `json:"vaccine_name"`
-		Doses       []map[string]any `json:"doses"`
-	}
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+	raw, err := readJSONBody(w, r, false)
+	if err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	name := strings.TrimSpace(input.VaccineName)
-	if name == "" {
-		writeError(w, http.StatusBadRequest, "请输入疫苗名称")
+	var input vaccineCustomPlanInput
+	if err := decodeJSONPayload(raw, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式无效")
 		return
 	}
-	if len(input.Doses) == 0 {
-		writeError(w, http.StatusBadRequest, "请至少添加一剂")
+	input, err = normalizeVaccineCustomPlanInput(input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 	babyID, err := a.requestScopedBabyID(r)
@@ -523,46 +582,40 @@ func (a *App) addVaccineCustomPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	todayString := today().Format("2006-01-02")
-	tx, err := a.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "添加疫苗计划失败")
-		return
-	}
-	defer tx.Rollback()
-	added := 0
-	for _, dose := range input.Doses {
-		doseIndex := intValue(dose["dose_index"])
-		if doseIndex <= 0 {
-			doseIndex = 1
-		}
-		dueDate := strings.TrimSpace(stringValue(dose["due_date"]))
-		if dueDate == "" {
-			continue
-		}
-		note := stringValue(dose["note"])
-		if dueDate == todayString {
-			_, _, _, err = a.insertVaccineSyncedTx(
-				r.Context(), tx, babyID, name, int(doseIndex), dueDate, note,
-			)
-		} else {
-			_, err = tx.ExecContext(r.Context(),
-				`INSERT OR REPLACE INTO vaccine_custom_plans
-				 (baby_id, vaccine_name, dose_index, due_date, note) VALUES (?, ?, ?, ?, ?)`,
-				babyID, name, doseIndex, dueDate, note)
-		}
+	a.runIdempotentJSON(w, r, raw, func(target http.ResponseWriter) {
+		tx, err := a.db.BeginTx(r.Context(), nil)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "添加疫苗计划失败")
+			writeError(target, http.StatusInternalServerError, "添加疫苗计划失败")
 			return
 		}
-		added++
-	}
-	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "添加疫苗计划失败")
-		return
-	}
-	a.addLog(r.Context(), user, "添加疫苗计划", "vaccine", 0,
-		fmt.Sprintf("%s %d剂", name, added))
-	writeJSON(w, http.StatusOK, map[string]any{"message": fmt.Sprintf("已添加 %d 剂", added)})
+		defer tx.Rollback()
+		added := 0
+		for _, dose := range input.Doses {
+			if dose.DueDate == todayString {
+				_, _, _, err = a.insertVaccineSyncedTx(
+					r.Context(), tx, babyID, input.VaccineName, int(dose.DoseIndex),
+					dose.DueDate, dose.Note,
+				)
+			} else {
+				_, err = tx.ExecContext(r.Context(),
+					`INSERT OR REPLACE INTO vaccine_custom_plans
+					 (baby_id, vaccine_name, dose_index, due_date, note) VALUES (?, ?, ?, ?, ?)`,
+					babyID, input.VaccineName, dose.DoseIndex, dose.DueDate, dose.Note)
+			}
+			if err != nil {
+				writeError(target, http.StatusInternalServerError, "添加疫苗计划失败")
+				return
+			}
+			added++
+		}
+		if err := tx.Commit(); err != nil {
+			writeError(target, http.StatusInternalServerError, "添加疫苗计划失败")
+			return
+		}
+		a.addLog(r.Context(), user, "添加疫苗计划", "vaccine", 0,
+			fmt.Sprintf("%s %d剂", input.VaccineName, added))
+		writeJSON(target, http.StatusCreated, map[string]any{"message": fmt.Sprintf("已添加 %d 剂", added)})
+	})
 }
 
 func (a *App) deleteVaccineCustomPlan(w http.ResponseWriter, r *http.Request) {
@@ -571,22 +624,40 @@ func (a *App) deleteVaccineCustomPlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+	var input struct {
+		VaccineName string `json:"vaccine_name"`
+		DoseIndex   int64  `json:"dose_index"`
+	}
+	if err := decodePathOrOptionalJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	name := strings.TrimSpace(stringValue(input["vaccine_name"]))
-	doseIndex := intValue(input["dose_index"])
+	name := firstQueryValue(r, "vaccine_name", "vaccineName")
+	if name == "" {
+		name = strings.TrimSpace(input.VaccineName)
+	}
+	doseIndex := firstQueryInt(r, "dose_index", "doseIndex")
+	if doseIndex <= 0 {
+		doseIndex = input.DoseIndex
+	}
+	if name == "" || doseIndex <= 0 {
+		writeValidationError(w, "vaccine_name 和 dose_index 必须是有效值", nil)
+		return
+	}
 	babyID, err := a.requestScopedBabyID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(),
+	result, err := a.db.ExecContext(r.Context(),
 		"DELETE FROM vaccine_custom_plans WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-		babyID, name, doseIndex); err != nil {
+		babyID, name, doseIndex)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "删除自定义计划失败")
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "自定义疫苗计划不存在")
 		return
 	}
 	a.addLog(r.Context(), user, "删除自定义疫苗计划", "vaccine", 0,
@@ -644,7 +715,11 @@ func (a *App) getVaccineDates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) getVaccineDayRecords(w http.ResponseWriter, r *http.Request) {
-	recordDate := queryValue(r, "date", today().Format("2006-01-02"))
+	recordDate, err := dateQueryValue(r, "date", today().Format(apiDateLayout))
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
 	result := map[string]any{
 		"vaccinated": []map[string]any{},
 		"planned":    []map[string]any{},
@@ -654,8 +729,10 @@ func (a *App) getVaccineDayRecords(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	records, err := a.queryMaps(r.Context(),
-		"SELECT * FROM vaccine_records WHERE baby_id = ? AND vaccinated_date = ? ORDER BY id", babyID, recordDate)
+	records, err := a.queryVaccineRecordDTOs(r.Context(),
+		"SELECT "+vaccineRecordSelectColumns+
+			" FROM vaccine_records WHERE baby_id = ? AND vaccinated_date = ? ORDER BY id",
+		babyID, recordDate)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载疫苗记录失败")
 		return
@@ -663,14 +740,14 @@ func (a *App) getVaccineDayRecords(w http.ResponseWriter, r *http.Request) {
 	vaccinated := make([]map[string]any, 0, len(records))
 	for _, row := range records {
 		vaccinated = append(vaccinated, map[string]any{
-			"name":            row["vaccine_name"],
-			"dose_index":      row["dose_index"],
-			"vaccinated_date": row["vaccinated_date"],
-			"note":            stringValue(row["note"]),
+			"name":            row.VaccineName,
+			"dose_index":      row.DoseIndex,
+			"vaccinated_date": row.VaccinatedDate,
+			"note":            row.Note,
 		})
 	}
 	result["vaccinated"] = vaccinated
-	schedule, _, message, err := a.vaccineScheduleData(r.Context())
+	schedule, _, message, err := a.vaccineScheduleData(withBabyID(r.Context(), babyID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载疫苗计划失败")
 		return
@@ -696,17 +773,18 @@ func (a *App) getVaccineDayRecords(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) getHealthSchedule(w http.ResponseWriter, r *http.Request) {
-	schedule, overview, message, err := a.healthScheduleData(r.Context())
+	babyID, err := a.requestScopedBabyID(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	schedule, overview, message, err := a.healthScheduleData(withBabyID(r.Context(), babyID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载健康随访失败")
 		return
 	}
 	if message != "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"error":    message,
-			"schedule": []any{},
-			"overview": nil,
-		})
+		writeErrorCode(w, http.StatusUnprocessableEntity, "BABY_PROFILE_INCOMPLETE", message, nil)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -720,20 +798,21 @@ func (a *App) healthScheduleData(ctx context.Context) ([]map[string]any, map[str
 	if err != nil {
 		return nil, nil, "", err
 	}
-	baby, err := a.queryOne(ctx, "SELECT * FROM babies WHERE id = ?", babyID)
+	baby, err := a.babyDTOByID(ctx, babyID)
 	if err != nil && !isNoRows(err) {
 		return nil, nil, "", err
 	}
-	if baby == nil || strings.TrimSpace(stringValue(baby["birth_date"])) == "" {
+	if isNoRows(err) || strings.TrimSpace(baby.BirthDate) == "" {
 		return nil, nil, "请先设置宝宝出生日期", nil
 	}
-	birth, err := parseDate(stringValue(baby["birth_date"]))
+	birth, err := parseDate(baby.BirthDate)
 	if err != nil {
 		return nil, nil, "出生日期格式无效", nil
 	}
-	isPremature := boolValue(baby["is_premature"])
+	isPremature := baby.IsPremature
 	records, err := a.queryMaps(ctx,
-		"SELECT * FROM health_followup_records WHERE baby_id = ?", babyID)
+		`SELECT id, baby_id, label, completed_date, COALESCE(note, ''), created_at
+		 FROM health_followup_records WHERE baby_id = ?`, babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -742,7 +821,7 @@ func (a *App) healthScheduleData(ctx context.Context) ([]map[string]any, map[str
 		recordMap[stringValue(row["label"])] = row
 	}
 	overrides, err := a.queryMaps(ctx,
-		"SELECT * FROM health_followup_overrides WHERE baby_id = ?", babyID)
+		"SELECT baby_id, label, custom_due_date FROM health_followup_overrides WHERE baby_id = ?", babyID)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -836,22 +915,19 @@ func (a *App) addHealthRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+	raw, err := readJSONBody(w, r, false)
+	if err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	label := strings.TrimSpace(stringValue(input["label"]))
-	completedDate := strings.TrimSpace(stringValue(input["completed_date"]))
-	if completedDate == "" {
-		completedDate = today().Format("2006-01-02")
-	}
-	if label == "" {
-		writeError(w, http.StatusBadRequest, "缺少随访名称")
+	var input healthRecordInput
+	if err := decodeJSONPayload(raw, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式无效")
 		return
 	}
-	if _, err := parseDate(completedDate); err != nil {
-		writeError(w, http.StatusBadRequest, "随访日期格式无效")
+	input, err = normalizeHealthRecordInput(input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 	babyID, err := a.requestScopedBabyID(r)
@@ -859,14 +935,28 @@ func (a *App) addHealthRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(),
-		"INSERT OR REPLACE INTO health_followup_records (baby_id, label, completed_date, note) VALUES (?, ?, ?, ?)",
-		babyID, label, completedDate, strings.TrimSpace(stringValue(input["note"]))); err != nil {
-		writeError(w, http.StatusInternalServerError, "记录随访失败")
-		return
-	}
-	a.addLog(r.Context(), user, "健康随访", "health", 0, label+" → "+completedDate)
-	writeJSON(w, http.StatusCreated, map[string]any{"message": "已记录"})
+	a.runIdempotentJSON(w, r, raw, func(target http.ResponseWriter) {
+		result, err := a.db.ExecContext(r.Context(), `
+			INSERT INTO health_followup_records (baby_id, label, completed_date, note)
+			VALUES (?, ?, ?, ?)`,
+			babyID, input.Label, input.CompletedDate, input.Note)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "记录随访失败")
+			return
+		}
+		id, _ := result.LastInsertId()
+		a.addLog(r.Context(), user, "健康随访", "health", id,
+			input.Label+" → "+input.CompletedDate)
+		writeJSON(target, http.StatusCreated, map[string]any{
+			"message": "已记录",
+			"data": map[string]any{
+				"id":             id,
+				"label":          input.Label,
+				"completed_date": input.CompletedDate,
+				"note":           input.Note,
+			},
+		})
+	})
 }
 
 func (a *App) deleteHealthRecord(w http.ResponseWriter, r *http.Request) {
@@ -877,7 +967,7 @@ func (a *App) deleteHealthRecord(w http.ResponseWriter, r *http.Request) {
 	}
 	label := strings.TrimSpace(r.URL.Query().Get("label"))
 	if label == "" {
-		writeError(w, http.StatusBadRequest, "缺少随访名称")
+		writeValidationError(w, "缺少随访名称", nil)
 		return
 	}
 	babyID, err := a.requestScopedBabyID(r)
@@ -885,9 +975,14 @@ func (a *App) deleteHealthRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(),
-		"DELETE FROM health_followup_records WHERE baby_id = ? AND label = ?", babyID, label); err != nil {
+	result, err := a.db.ExecContext(r.Context(),
+		"DELETE FROM health_followup_records WHERE baby_id = ? AND label = ?", babyID, label)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "删除随访失败")
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "健康随访记录不存在")
 		return
 	}
 	a.addLog(r.Context(), user, "删除随访", "health", 0, label)
@@ -900,19 +995,14 @@ func (a *App) updateHealthPlanDate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
+	var input healthPlanInput
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "参数不完整")
+		writeRequestDecodeError(w, err)
 		return
 	}
-	label := strings.TrimSpace(stringValue(input["label"]))
-	customDueDate := strings.TrimSpace(stringValue(input["custom_due_date"]))
-	if label == "" || customDueDate == "" {
-		writeError(w, http.StatusBadRequest, "参数不完整")
-		return
-	}
-	if _, err := parseDate(customDueDate); err != nil {
-		writeError(w, http.StatusBadRequest, "计划日期格式无效")
+	input, err := normalizeHealthPlanInput(input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 	babyID, err := a.requestScopedBabyID(r)
@@ -922,11 +1012,12 @@ func (a *App) updateHealthPlanDate(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := a.db.ExecContext(r.Context(),
 		"INSERT OR REPLACE INTO health_followup_overrides (baby_id, label, custom_due_date) VALUES (?, ?, ?)",
-		babyID, label, customDueDate); err != nil {
+		babyID, input.Label, input.CustomDueDate); err != nil {
 		writeError(w, http.StatusInternalServerError, "修改随访日期失败")
 		return
 	}
-	a.addLog(r.Context(), user, "修改随访日期", "health", 0, label+" → "+customDueDate)
+	a.addLog(r.Context(), user, "修改随访日期", "health", 0,
+		input.Label+" → "+input.CustomDueDate)
 	writeJSON(w, http.StatusOK, map[string]any{"message": "计划日期已更新"})
 }
 
@@ -970,7 +1061,11 @@ func (a *App) getHealthDates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) getHealthDayRecords(w http.ResponseWriter, r *http.Request) {
-	recordDate := queryValue(r, "date", today().Format("2006-01-02"))
+	recordDate, err := dateQueryValue(r, "date", today().Format(apiDateLayout))
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
 	result := map[string]any{
 		"completed": []map[string]any{},
 		"planned":   []map[string]any{},
@@ -980,8 +1075,9 @@ func (a *App) getHealthDayRecords(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	records, err := a.queryMaps(r.Context(),
-		"SELECT * FROM health_followup_records WHERE baby_id = ? AND completed_date = ? ORDER BY id",
+	records, err := a.queryHealthFollowupRecordDTOs(r.Context(),
+		"SELECT "+healthFollowupRecordSelectColumns+
+			" FROM health_followup_records WHERE baby_id = ? AND completed_date = ? ORDER BY id",
 		babyID, recordDate)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载随访失败")
@@ -990,13 +1086,13 @@ func (a *App) getHealthDayRecords(w http.ResponseWriter, r *http.Request) {
 	completed := make([]map[string]any, 0, len(records))
 	for _, row := range records {
 		completed = append(completed, map[string]any{
-			"label":          row["label"],
-			"completed_date": row["completed_date"],
-			"note":           stringValue(row["note"]),
+			"label":          row.Label,
+			"completed_date": row.CompletedDate,
+			"note":           row.Note,
 		})
 	}
 	result["completed"] = completed
-	schedule, _, message, err := a.healthScheduleData(r.Context())
+	schedule, _, message, err := a.healthScheduleData(withBabyID(r.Context(), babyID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载随访失败")
 		return
@@ -1027,22 +1123,37 @@ func (a *App) getCountdowns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	rows, err := a.queryMaps(r.Context(),
-		"SELECT * FROM countdown_events WHERE baby_id = ? ORDER BY target_date, id", babyID)
+	page, pageSize, err := paginationParams(r)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
+	total, err := a.countRows(r.Context(),
+		"SELECT COUNT(*) FROM countdown_events WHERE baby_id = ?", babyID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载倒数日失败")
+		return
+	}
+	rows, err := a.queryCountdownDTOs(r.Context(), `
+		SELECT id, baby_id, title, target_date, COALESCE(note, ''), created_at
+		FROM countdown_events WHERE baby_id = ?
+		ORDER BY target_date, id LIMIT ? OFFSET ?`,
+		babyID, pageSize, pageOffset(page, pageSize))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载倒数日失败")
 		return
 	}
 	todayDate := today()
-	for _, row := range rows {
-		target, err := parseDate(stringValue(row["target_date"]))
+	for index := range rows {
+		target, err := parseDate(rows[index].TargetDate)
 		if err != nil {
-			row["days_left"] = nil
+			rows[index].DaysLeft = nil
 		} else {
-			row["days_left"] = int(target.Sub(todayDate).Hours() / 24)
+			daysLeft := int64(target.Sub(todayDate).Hours() / 24)
+			rows[index].DaysLeft = &daysLeft
 		}
 	}
-	writeJSON(w, http.StatusOK, rows)
+	writePaginated(w, rows, total, page, pageSize)
 }
 
 func (a *App) addCountdown(w http.ResponseWriter, r *http.Request) {
@@ -1051,19 +1162,19 @@ func (a *App) addCountdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "标题和日期不能为空")
+	raw, err := readJSONBody(w, r, false)
+	if err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
-	title := strings.TrimSpace(stringValue(input["title"]))
-	targetDate := strings.TrimSpace(stringValue(input["target_date"]))
-	if title == "" || targetDate == "" {
-		writeError(w, http.StatusBadRequest, "标题和日期不能为空")
+	var input countdownCreateInput
+	if err := decodeJSONPayload(raw, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式无效")
 		return
 	}
-	if _, err := parseDate(targetDate); err != nil {
-		writeError(w, http.StatusBadRequest, "日期格式无效")
+	values, err := normalizeCountdownInput(input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 	babyID, err := a.requestScopedBabyID(r)
@@ -1071,14 +1182,29 @@ func (a *App) addCountdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(),
-		"INSERT INTO countdown_events (baby_id, title, target_date, note) VALUES (?, ?, ?, ?)",
-		babyID, title, targetDate, strings.TrimSpace(stringValue(input["note"]))); err != nil {
-		writeError(w, http.StatusInternalServerError, "添加倒数日失败")
-		return
-	}
-	a.addLog(r.Context(), user, "添加倒数日", "countdown", 0, title+" → "+targetDate)
-	writeJSON(w, http.StatusCreated, map[string]any{"message": "已添加"})
+	a.runIdempotentJSON(w, r, raw, func(target http.ResponseWriter) {
+		result, err := a.db.ExecContext(r.Context(),
+			"INSERT INTO countdown_events (baby_id, title, target_date, note) VALUES (?, ?, ?, ?)",
+			babyID, values.Title, values.TargetDate, values.Note)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "添加倒数日失败")
+			return
+		}
+		id, _ := result.LastInsertId()
+		a.addLog(r.Context(), user, "添加倒数日", "countdown", id,
+			values.Title+" → "+values.TargetDate)
+		created, err := a.queryOne(r.Context(), `
+			SELECT id, baby_id, title, target_date, COALESCE(note, ''), created_at
+			FROM countdown_events WHERE id = ? AND baby_id = ?`, id, babyID)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "加载倒数日失败")
+			return
+		}
+		writeJSON(target, http.StatusCreated, map[string]any{
+			"message": "已添加",
+			"data":    created,
+		})
+	})
 }
 
 func (a *App) updateCountdown(w http.ResponseWriter, r *http.Request) {
@@ -1087,30 +1213,39 @@ func (a *App) updateCountdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "标题和日期不能为空")
-		return
-	}
-	title := strings.TrimSpace(stringValue(input["title"]))
-	targetDate := strings.TrimSpace(stringValue(input["target_date"]))
-	if title == "" || targetDate == "" {
-		writeError(w, http.StatusBadRequest, "标题和日期不能为空")
-		return
-	}
-	if _, err := parseDate(targetDate); err != nil {
-		writeError(w, http.StatusBadRequest, "日期格式无效")
-		return
-	}
 	babyID, err := a.requestScopedBabyID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id := pathID(r)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
+	existingRows, err := a.queryCountdownDTOs(r.Context(), `
+		SELECT id, baby_id, title, target_date, COALESCE(note, ''), created_at
+		FROM countdown_events WHERE id = ? AND baby_id = ?`, id, babyID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载倒数日失败")
+		return
+	}
+	if len(existingRows) == 0 {
+		writeError(w, http.StatusNotFound, "倒数日不存在")
+		return
+	}
+	var input countdownPatchInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	values, err := applyCountdownPatch(existingRows[0], input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
 	result, err := a.db.ExecContext(r.Context(),
 		"UPDATE countdown_events SET title = ?, target_date = ?, note = ? WHERE id = ? AND baby_id = ?",
-		title, targetDate, strings.TrimSpace(stringValue(input["note"])), id, babyID)
+		values.Title, values.TargetDate, values.Note, id, babyID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "更新倒数日失败")
 		return
@@ -1119,7 +1254,8 @@ func (a *App) updateCountdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "倒数日不存在")
 		return
 	}
-	a.addLog(r.Context(), user, "修改倒数日", "countdown", id, title+" → "+targetDate)
+	a.addLog(r.Context(), user, "修改倒数日", "countdown", id,
+		values.Title+" → "+values.TargetDate)
 	writeJSON(w, http.StatusOK, map[string]any{"message": "已更新"})
 }
 
@@ -1134,7 +1270,10 @@ func (a *App) deleteCountdown(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	id := pathID(r)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
 	result, err := a.db.ExecContext(r.Context(),
 		"DELETE FROM countdown_events WHERE id = ? AND baby_id = ?", id, babyID)
 	if err != nil {
@@ -1165,4 +1304,13 @@ func dueStatus(dueDate, todayString string, done bool) string {
 
 func doseKey(name string, doseIndex any) string {
 	return name + "\x00" + stringValue(doseIndex)
+}
+
+func isStandardVaccineDose(name string, doseIndex int64) bool {
+	for _, vaccine := range vaccineSchedule {
+		if vaccine.Name == name && int64(vaccine.DoseIndex) == doseIndex {
+			return true
+		}
+	}
+	return false
 }

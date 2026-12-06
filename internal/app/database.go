@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"time"
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS users (
     nickname TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL DEFAULT 'user',
     status TEXT NOT NULL DEFAULT 'pending',
+    session_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS quick_buttons (
@@ -132,11 +134,25 @@ CREATE TABLE IF NOT EXISTS countdown_events (
     note TEXT DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    actor TEXT NOT NULL,
+    key TEXT NOT NULL,
+    method TEXT NOT NULL,
+    request_uri TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    state TEXT NOT NULL,
+    response_status INTEGER,
+    response_body BLOB,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (actor, key)
+);
 CREATE INDEX IF NOT EXISTS idx_records_type ON records(type);
 CREATE INDEX IF NOT EXISTS idx_records_timestamp ON records(timestamp);
 CREATE INDEX IF NOT EXISTS idx_records_user_id ON records(user_id);
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_idempotency_expires ON idempotency_keys(expires_at);
 `
 
 func openDatabase(path string) (*sql.DB, error) {
@@ -170,6 +186,9 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 	if _, err := a.db.ExecContext(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("create schema: %w", err)
 	}
+	if err := scrubLegacyIdempotencySecrets(ctx, a.db); err != nil {
+		return err
+	}
 	for _, migration := range []struct {
 		table  string
 		column string
@@ -182,6 +201,7 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 		{"weight_logs", "height", "REAL"},
 		{"records", "baby_id", "INTEGER NOT NULL DEFAULT 1"},
 		{"weight_logs", "baby_id", "INTEGER NOT NULL DEFAULT 1"},
+		{"users", "session_version", "INTEGER NOT NULL DEFAULT 1"},
 	} {
 		if err := ensureColumn(ctx, a.db, migration.table, migration.column, migration.def); err != nil {
 			return err
@@ -277,26 +297,121 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 	}
 	if adminCount == 0 {
 		if newDatabase {
+			initialPassword := a.cfg.InitialAdminPassword
+			generatedPassword := initialPassword == ""
+			if generatedPassword {
+				initialPassword = randomToken(18)
+			}
+			if !isPasswordLengthValid(initialPassword) {
+				return fmt.Errorf("initial administrator password must be between %d and %d characters",
+					minPasswordLength, maxPasswordLength)
+			}
 			_, err := a.db.ExecContext(ctx,
 				"INSERT INTO users (username, password_hash, nickname, role, status) VALUES ('admin', ?, '管理员', 'admin', 'approved')",
-				hashPassword("admin123"),
+				hashPassword(initialPassword),
 			)
 			if err != nil {
-				return fmt.Errorf("insert default admin: %w", err)
+				return fmt.Errorf("insert initial admin: %w", err)
+			}
+			if err := a.markAdminPasswordSetupRequired(ctx); err != nil {
+				return fmt.Errorf("require initial administrator password setup: %w", err)
+			}
+			if generatedPassword {
+				logger := a.logger
+				if logger == nil {
+					logger = slog.Default()
+				}
+				logger.Warn("initial administrator created; change this password after login",
+					"username", "admin",
+					"password", initialPassword,
+				)
 			}
 		}
 	} else if !newDatabase {
-		var passwordHash string
-		err := a.db.QueryRowContext(ctx,
-			"SELECT password_hash FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").Scan(&passwordHash)
-		if err != nil {
-			return fmt.Errorf("inspect existing admin: %w", err)
+		if err := a.rotateLegacyDefaultAdminPasswords(ctx); err != nil {
+			return err
 		}
-		if !checkPassword(passwordHash, "admin123") {
-			if err := a.markAdminPasswordInitialized(ctx); err != nil {
-				return fmt.Errorf("mark migrated admin password initialized: %w", err)
-			}
+	}
+	return nil
+}
+
+func (a *App) rotateLegacyDefaultAdminPasswords(ctx context.Context) error {
+	rows, err := a.db.QueryContext(ctx,
+		"SELECT id, username, password_hash FROM users WHERE role = 'admin' ORDER BY id")
+	if err != nil {
+		return fmt.Errorf("inspect existing administrators: %w", err)
+	}
+	type legacyAdmin struct {
+		id       int64
+		username string
+	}
+	var legacyAdmins []legacyAdmin
+	for rows.Next() {
+		var (
+			id           int64
+			username     string
+			passwordHash string
+		)
+		if err := rows.Scan(&id, &username, &passwordHash); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan existing administrator: %w", err)
 		}
+		if checkPassword(passwordHash, "admin123") {
+			legacyAdmins = append(legacyAdmins, legacyAdmin{id: id, username: username})
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close existing administrators: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate existing administrators: %w", err)
+	}
+	if len(legacyAdmins) == 0 {
+		_, err := a.queryOne(ctx,
+			"SELECT value FROM settings WHERE key = 'admin_password_initialized'")
+		if err == nil {
+			return nil
+		}
+		if !isNoRows(err) {
+			return fmt.Errorf("inspect administrator password setup state: %w", err)
+		}
+		if err := a.markAdminPasswordInitialized(ctx); err != nil {
+			return fmt.Errorf("mark migrated admin password initialized: %w", err)
+		}
+		return nil
+	}
+
+	logger := a.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	for _, admin := range legacyAdmins {
+		initialPassword := a.cfg.InitialAdminPassword
+		generatedPassword := initialPassword == ""
+		if generatedPassword {
+			initialPassword = randomToken(18)
+		}
+		if !isPasswordLengthValid(initialPassword) {
+			return fmt.Errorf("initial administrator password must be between %d and %d characters",
+				minPasswordLength, maxPasswordLength)
+		}
+		if _, err := a.db.ExecContext(ctx, `
+			UPDATE users
+			SET password_hash = ?, session_version = session_version + 1
+			WHERE id = ?`,
+			hashPassword(initialPassword), admin.id,
+		); err != nil {
+			return fmt.Errorf("rotate legacy administrator password: %w", err)
+		}
+		if generatedPassword {
+			logger.Warn("public default administrator password automatically rotated; set a new password after login",
+				"username", admin.username,
+				"password", initialPassword,
+			)
+		}
+	}
+	if err := a.markAdminPasswordSetupRequired(ctx); err != nil {
+		return fmt.Errorf("require administrator password setup: %w", err)
 	}
 	return nil
 }
@@ -314,7 +429,7 @@ func normalizeStoredBabyColors(ctx context.Context, db *sql.DB) error {
 	for rows.Next() {
 		var row babyColorRow
 		if err := rows.Scan(&row.id, &row.color); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return fmt.Errorf("scan baby color: %w", err)
 		}
 		normalized, normalizeErr := normalizeBabyColor(row.color)
@@ -382,7 +497,7 @@ func ensureGrowthLogSchema(ctx context.Context, db *sql.DB) error {
 			defaultValue any
 		)
 		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultValue, &pk); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return fmt.Errorf("scan weight_logs columns: %w", err)
 		}
 		switch name {
@@ -544,7 +659,7 @@ func hasLegacyGlobalUniqueConstraint(ctx context.Context, tx *sql.Tx, table stri
 				name     string
 			)
 			if err := indexRows.Scan(&sequence, &cid, &name); err != nil {
-				indexRows.Close()
+				_ = indexRows.Close()
 				return false, fmt.Errorf("scan %s index %s: %w", table, indexName, err)
 			}
 			columns = append(columns, name)

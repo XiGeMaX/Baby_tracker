@@ -330,12 +330,12 @@ func (a *App) updateMCPConfig(w http.ResponseWriter, r *http.Request) {
 		AcknowledgeFullAccess bool   `json:"acknowledge_full_access"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+		writeRequestDecodeError(w, err)
 		return
 	}
 	requestedPermission := strings.TrimSpace(input.PermissionLevel)
 	if input.Enabled == nil && requestedPermission == "" {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+		writeValidationError(w, "至少提交 enabled 或 permission_level", nil)
 		return
 	}
 
@@ -346,7 +346,7 @@ func (a *App) updateMCPConfig(w http.ResponseWriter, r *http.Request) {
 	if requestedPermission != "" {
 		permission, ok := parseMCPPermission(requestedPermission)
 		if !ok {
-			writeError(w, http.StatusBadRequest, "MCP 权限档位无效")
+			writeValidationError(w, "MCP 权限档位无效", nil)
 			return
 		}
 		currentPermission, err := a.mcpPermissionLevel(r.Context())
@@ -356,7 +356,7 @@ func (a *App) updateMCPConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if permission == mcpPermissionFull && currentPermission != mcpPermissionFull &&
 			!input.AcknowledgeFullAccess {
-			writeError(w, http.StatusBadRequest, "启用完全权限前需要确认风险并备份数据")
+			writeValidationError(w, "启用完全权限前需要确认风险并备份数据", nil)
 			return
 		}
 		if permission != currentPermission {

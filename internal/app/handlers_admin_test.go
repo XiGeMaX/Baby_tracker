@@ -73,8 +73,15 @@ func TestResetPasswordAllowsAdminAccount(t *testing.T) {
 		strings.NewReader(`{"password":"12345"}`))
 	shortRequest.Header.Set("Content-Type", "application/json")
 	shortResponse := performRequest(application, shortRequest, cookie)
-	if shortResponse.Code != http.StatusBadRequest {
-		t.Fatalf("short password status = %d, want %d", shortResponse.Code, http.StatusBadRequest)
+	if shortResponse.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("short password status = %d, want %d", shortResponse.Code, http.StatusUnprocessableEntity)
+	}
+	var shortPayload apiErrorEnvelope
+	if err := json.Unmarshal(shortResponse.Body.Bytes(), &shortPayload); err != nil {
+		t.Fatal(err)
+	}
+	if shortPayload.Error.Code != "VALIDATION_ERROR" {
+		t.Fatalf("short password error code = %q, want VALIDATION_ERROR", shortPayload.Error.Code)
 	}
 
 	request := httptest.NewRequest(http.MethodPut, "/api/users/"+strconv.FormatInt(userID(admin), 10)+"/password",
@@ -122,5 +129,37 @@ func TestUpdateSettingsAllowsApprovedUserToToggleLunarOnly(t *testing.T) {
 	if adminResponse.Code != http.StatusForbidden {
 		t.Fatalf("admin-only settings status = %d, want %d, body = %s",
 			adminResponse.Code, http.StatusForbidden, adminResponse.Body.String())
+	}
+}
+
+func TestUpdateSettingsRejectsInvalidValueTypesBeforeWriting(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+
+	for _, body := range []string{
+		`{"show_lunar":2}`,
+		`{"feeds_per_day":2.5}`,
+	} {
+		request := httptest.NewRequest(http.MethodPatch, "/api/settings", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := performRequest(application, request, cookie)
+		if response.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("invalid settings body %s status = %d, want %d, body = %s",
+				body, response.Code, http.StatusUnprocessableEntity, response.Body.String())
+		}
+	}
+
+	var showLunar, feedsPerDay string
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT value FROM settings WHERE key = 'show_lunar'").Scan(&showLunar); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT value FROM settings WHERE key = 'feeds_per_day'").Scan(&feedsPerDay); err != nil {
+		t.Fatal(err)
+	}
+	if showLunar != "0" || feedsPerDay != "8" {
+		t.Fatalf("settings changed after invalid input: show_lunar=%q feeds_per_day=%q",
+			showLunar, feedsPerDay)
 	}
 }

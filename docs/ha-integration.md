@@ -123,6 +123,7 @@ switch:
 - 记录成功后状态保持 `on` 2 秒，自动回弹 `off`
 - API 密钥通过 `Authorization: Bearer` 或 `X-API-Key` 请求头传递，也兼容旧的 URL 参数
 - `baby_id` 省略时记录到最早创建的婴儿；多婴儿家庭建议在每个资源中显式指定
+- 自动重试按钮事件时可使用 `Idempotency-Key`，同一事件的所有重试必须使用同一个 Key
 
 ---
 
@@ -172,6 +173,23 @@ HA 传感器接口统一返回实体结构：
 ```
 
 HA 配置应使用 `value_json.state` 读取主状态，并通过 `json_attributes_path: "$.attributes"` 读取属性。`date=YYYY-MM-DD` 参数可指定需要查询的日期，`baby_id=<ID>` 可指定婴儿。
+
+### 错误格式与幂等重试
+
+HA 接口错误与其他 REST API 使用相同的错误结构：
+
+```json
+{
+  "error": {
+    "code": "UNAUTHORIZED",
+    "message": "未授权，请提供有效的 API 密钥"
+  }
+}
+```
+
+按钮写入支持可选的 `Idempotency-Key` 请求头。自动化在超时或连接中断后重试同一次按钮事件时，应复用同一个 Key；服务端重放已保存的响应并返回 `X-Idempotency-Replayed: true`，不会重复写入记录。相同 Key 携带不同请求内容时返回 `422 IDEMPOTENCY_KEY_REUSED`，前一个请求仍在处理中时返回 `409 IDEMPOTENCY_REQUEST_IN_PROGRESS`。
+
+HA REST 命令通常不需要显式设置该头。若使用 `rest_command`、脚本或自定义集成实现自动重试，应自行生成一次事件 Key 并在所有重试中复用。
 
 ### 传感器 API（需要认证）
 

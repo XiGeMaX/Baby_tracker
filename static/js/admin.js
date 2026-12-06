@@ -97,7 +97,7 @@ document.addEventListener('DOMContentLoaded', initAdmin);
 // ── Users ────────────────────────────────────────────────
 async function loadUsers() {
     try {
-        const users = await api('/api/users');
+        const users = apiItems(await api('/api/users'));
         renderUsers(users);
     } catch (e) {
         document.getElementById('users-list').innerHTML =
@@ -167,14 +167,20 @@ function renderUsers(users) {
 }
 
 async function approveUser(id) {
-    await api(`/api/users/${id}/approve`, { method: 'POST' });
+    await api(`/api/users/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'approved' }),
+    });
     showToast('已批准');
     loadUsers();
     loadStats();
 }
 
 async function rejectUser(id) {
-    await api(`/api/users/${id}/reject`, { method: 'POST' });
+    await api(`/api/users/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'rejected' }),
+    });
     showToast('已拒绝');
     loadUsers();
 }
@@ -196,8 +202,7 @@ async function loadButtons() {
     container.setAttribute('aria-busy', 'true');
     if (count) count.textContent = '正在同步';
     try {
-        const buttons = await api('/api/quick-buttons');
-        if (!Array.isArray(buttons)) throw new Error('按钮数据格式无效');
+        const buttons = apiItems(await api('/api/quick-buttons'));
         _cachedButtons = buttons;
         renderButtons(buttons);
     } catch (error) {
@@ -285,7 +290,7 @@ function renderButtons(buttons) {
 
 async function toggleButton(id, isActive) {
     await api(`/api/quick-buttons/${id}`, {
-        method: 'PUT',
+        method: 'PATCH',
         body: JSON.stringify({ is_active: isActive })
     });
     loadButtons();
@@ -293,7 +298,7 @@ async function toggleButton(id, isActive) {
 
 async function moveButton(id, direction) {
     // direction: -1 上移, +1 下移
-    const buttons = await api('/api/quick-buttons');
+    const buttons = apiItems(await api('/api/quick-buttons'));
     const idx = buttons.findIndex(b => b.id === id);
     if (idx < 0) return;
     const targetIdx = idx + direction;
@@ -507,7 +512,7 @@ async function addButton() {
     try {
         if (_editingButtonId) {
             data.is_active = _cachedButtons.find(b => b.id === _editingButtonId)?.is_active ?? 1;
-            await api(`/api/quick-buttons/${_editingButtonId}`, { method: 'PUT', body: JSON.stringify(data) });
+            await api(`/api/quick-buttons/${_editingButtonId}`, { method: 'PATCH', body: JSON.stringify(data) });
             showToast('按钮已更新');
         } else {
             await api('/api/quick-buttons', { method: 'POST', body: JSON.stringify(data) });
@@ -657,7 +662,7 @@ async function saveBaby() {
     };
     try {
         await api(id ? `/api/babies/${id}` : '/api/babies', {
-            method: id ? 'PUT' : 'POST',
+            method: id ? 'PATCH' : 'POST',
             body: JSON.stringify(data),
         });
         showToast(id ? '婴儿资料已更新' : '婴儿已添加');
@@ -878,7 +883,7 @@ async function persistSyncSettings(settings, { revealEditor = false, successMess
     updateSyncSettingsUI();
     try {
         const saved = await api('/api/sync-settings', {
-            method: 'PUT',
+            method: 'PATCH',
             body: JSON.stringify(settings),
         });
         applySyncSettings(saved, { revealEditor });
@@ -934,7 +939,7 @@ async function saveSettings() {
         show_lunar: window.AppPreferences?.showLunar ? '1' : '0',
     };
     try {
-        await api('/api/settings', { method: 'PUT', body: JSON.stringify(data) });
+        await api('/api/settings', { method: 'PATCH', body: JSON.stringify(data) });
         showToast('设置已保存');
     } catch (e) {
         showToast('保存失败: ' + e.message);
@@ -955,7 +960,7 @@ async function loadStats() {
 // ── Audit Logs ───────────────────────────────────────────
 async function loadLogs() {
     try {
-        const logs = await api('/api/audit-logs?limit=100');
+        const logs = apiItems(await api('/api/audit-logs?pageSize=200'));
         renderLogs(logs);
     } catch (e) { /* ignore */ }
 }
@@ -1130,8 +1135,8 @@ async function resetPassword() {
         return;
     }
     try {
-        await api(`/api/users/${_resetUserId}/password`, {
-            method: 'PUT',
+        await api(`/api/users/${_resetUserId}`, {
+            method: 'PATCH',
             body: JSON.stringify({ password: pw })
         });
         showToast('密码已重置');
@@ -1190,8 +1195,8 @@ async function renameUser() {
     }
     const renamedUserId = _renameUserId;
     try {
-        const result = await api(`/api/users/${renamedUserId}/username`, {
-            method: 'PUT',
+        const result = await api(`/api/users/${renamedUserId}`, {
+            method: 'PATCH',
             body: JSON.stringify({ username: newName })
         });
         const currentAdminButton = document.querySelector('[data-change-admin-pw]');
@@ -1315,7 +1320,7 @@ async function saveMcpPermission(level, acknowledgeFullAccess) {
     setMcpPermissionBusy(true);
     try {
         const result = await api('/api/mcp/config', {
-            method: 'PUT',
+            method: 'PATCH',
             body: JSON.stringify({
                 permission_level: level,
                 acknowledge_full_access: acknowledgeFullAccess,
@@ -1407,7 +1412,7 @@ async function toggleMcpService() {
     setMcpSwitchBusy(true);
     try {
         const result = await api('/api/mcp/config', {
-            method: 'PUT',
+            method: 'PATCH',
             body: JSON.stringify({ enabled }),
         });
         updateMcpServiceStatus(result);

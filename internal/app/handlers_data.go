@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,11 +25,13 @@ type backupPayload struct {
 	Tables     map[string]backupTable `json:"tables"`
 }
 
+const currentBackupVersion = 4
+
 var backupColumns = map[string][]string{
 	"babies":                    {"id", "name", "gender", "birth_date", "weight", "is_premature", "color", "created_at"},
 	"records":                   {"id", "baby_id", "user_id", "type", "sub_type", "amount", "duration", "color", "consistency", "temperature", "note", "timestamp", "food_unit", "created_at"},
 	"settings":                  {"id", "key", "value", "updated_at"},
-	"users":                     {"id", "username", "password_hash", "nickname", "role", "status", "created_at"},
+	"users":                     {"id", "username", "password_hash", "nickname", "role", "status", "session_version", "created_at"},
 	"quick_buttons":             {"id", "type", "sub_type", "label", "amount", "sort_order", "is_active", "food_unit", "created_at"},
 	"weight_logs":               {"id", "baby_id", "weight", "height", "recorded_date", "note", "created_at"},
 	"vaccine_records":           {"id", "baby_id", "vaccine_name", "dose_index", "vaccinated_date", "note", "created_at"},
@@ -119,7 +122,7 @@ func (a *App) backupExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	payload := backupPayload{
-		Version:    3,
+		Version:    currentBackupVersion,
 		ExportedAt: time.Now().Format(time.RFC3339Nano),
 		Tables:     make(map[string]backupTable, len(backupColumns)),
 	}
@@ -159,8 +162,14 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+	// #nosec G120 -- the request body is capped to 64 MiB before parsing.
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
-		writeError(w, http.StatusBadRequest, "文件解析失败")
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			writeError(w, http.StatusRequestEntityTooLarge, "备份文件超过大小限制")
+		} else {
+			writeError(w, http.StatusBadRequest, "文件解析失败")
+		}
 		return
 	}
 	file, _, err := r.FormFile("file")
@@ -190,7 +199,7 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "备份版本无效")
 		return
 	}
-	if version > 3 {
+	if version > currentBackupVersion {
 		writeError(w, http.StatusBadRequest, "备份版本高于当前支持版本")
 		return
 	}
@@ -235,6 +244,29 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			payload.Tables[table] = data
+		}
+	}
+	if users, ok := payload.Tables["users"]; ok {
+		hasSessionVersion := false
+		for _, column := range users.Columns {
+			if column == "session_version" {
+				hasSessionVersion = true
+				break
+			}
+		}
+		if !hasSessionVersion {
+			users.Columns = append(users.Columns, "session_version")
+			legacySessionVersion := time.Now().UnixNano()
+			if legacySessionVersion <= 1 {
+				legacySessionVersion = 2
+			}
+			for index := range users.Rows {
+				if users.Rows[index] == nil {
+					users.Rows[index] = map[string]any{}
+				}
+				users.Rows[index]["session_version"] = legacySessionVersion
+			}
+			payload.Tables["users"] = users
 		}
 	}
 
@@ -317,6 +349,7 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "恢复备份失败")
 		return
 	}
+	a.refreshSessionAfterRestore(w, r)
 	detail, _ := json.Marshal(counts)
 	a.addLog(r.Context(), apiUser(r), "恢复备份", "data", 0, "恢复: "+string(detail))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -360,18 +393,32 @@ func (a *App) clearData(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
+	var input struct {
+		Date        string `json:"date"`
+		ResponseDay string `json:"_date"`
+	}
+	if err := decodeOptionalJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	targetDate := strings.TrimSpace(r.URL.Query().Get("date"))
+	if targetDate == "" {
+		targetDate = strings.TrimSpace(input.Date)
+	}
+	if targetDate == "" {
+		targetDate = strings.TrimSpace(input.ResponseDay)
+	}
+	if targetDate != "" {
+		if _, err := parseDate(targetDate); err != nil {
+			writeValidationError(w, "日期格式无效，需 YYYY-MM-DD", nil)
+			return
+		}
+	}
 	if _, err := a.db.ExecContext(r.Context(), "DELETE FROM records"); err != nil {
 		writeError(w, http.StatusInternalServerError, "清除数据失败")
 		return
 	}
 	a.addLog(r.Context(), user, "清除数据", "data", 0, "清除所有记录")
-	targetDate := strings.TrimSpace(r.URL.Query().Get("date"))
-	if targetDate == "" && r.Body != nil {
-		var input map[string]any
-		if decodeJSON(w, r, &input) == nil {
-			targetDate = strings.TrimSpace(stringValue(input["_date"]))
-		}
-	}
 	summary, err := a.todaySummaryData(r.Context(), targetDate, user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载今日概览失败")

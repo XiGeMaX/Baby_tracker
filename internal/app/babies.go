@@ -153,47 +153,119 @@ func (a *App) scopedContext(ctx context.Context, requestedBabyID int64) (context
 	return withBabyID(ctx, id), nil
 }
 
-func normalizeBabyInput(input map[string]any) (map[string]any, error) {
-	name := strings.TrimSpace(stringValue(input["name"]))
+func normalizeBabyInput(input babyInput) (babyInput, error) {
+	name := strings.TrimSpace(input.Name)
 	if name == "" {
 		name = "宝宝"
 	}
-	gender := strings.TrimSpace(stringValue(input["gender"]))
-	if gender != "female" {
+	gender := strings.TrimSpace(input.Gender)
+	if gender == "" {
 		gender = "male"
 	}
-	birthDate := strings.TrimSpace(stringValue(input["birth_date"]))
+	if gender != "male" && gender != "female" {
+		return babyInput{}, errors.New("性别只能是 male 或 female")
+	}
+	birthDate := strings.TrimSpace(input.BirthDate)
 	if birthDate == "" {
 		birthDate = today().Format("2006-01-02")
 	}
 	if _, err := parseDate(birthDate); err != nil {
-		return nil, errors.New("出生日期格式无效")
+		return babyInput{}, errors.New("出生日期格式无效")
 	}
-	weight := floatValue(input["weight"])
-	if weight <= 0 || weight > maxGrowthWeight {
-		weight = 3.0
+	weight := 3.0
+	if input.Weight != nil {
+		weight = *input.Weight
+	}
+	if err := validateFinite(weight, "体重", minBabyWeight, maxBabyWeight); err != nil {
+		return babyInput{}, errors.New(err.Error())
 	}
 	premature := 0
-	if boolValue(input["is_premature"]) {
+	if input.IsPremature != nil && bool(*input.IsPremature) {
 		premature = 1
 	}
-	color, err := normalizeBabyColor(stringValue(input["color"]))
+	color, err := normalizeBabyColor(input.Color)
 	if err != nil {
-		return nil, err
+		return babyInput{}, err
 	}
-	return map[string]any{
-		"name":         name,
-		"gender":       gender,
-		"birth_date":   birthDate,
-		"weight":       weight,
-		"is_premature": premature,
-		"color":        color,
+	return babyInput{
+		Name:        name,
+		Gender:      gender,
+		BirthDate:   birthDate,
+		Weight:      &weight,
+		IsPremature: boolPointerFlexible(premature != 0),
+		Color:       color,
 	}, nil
 }
 
+func applyBabyPatch(existing babyDTO, input babyPatchInput) (babyInput, error) {
+	weight := existing.Weight
+	premature := existing.IsPremature
+	state := babyInput{
+		Name:        existing.Name,
+		Gender:      existing.Gender,
+		BirthDate:   existing.BirthDate,
+		Weight:      &weight,
+		IsPremature: boolPointerFlexible(premature),
+		Color:       existing.Color,
+	}
+	if input.Name.Set {
+		if input.Name.Value == nil {
+			return babyInput{}, errors.New("name 不能为 null")
+		}
+		state.Name = *input.Name.Value
+	}
+	if input.Gender.Set {
+		if input.Gender.Value == nil {
+			return babyInput{}, errors.New("gender 不能为 null")
+		}
+		state.Gender = *input.Gender.Value
+	}
+	if input.BirthDate.Set {
+		if input.BirthDate.Value == nil {
+			return babyInput{}, errors.New("birth_date 不能为 null")
+		}
+		state.BirthDate = *input.BirthDate.Value
+	}
+	if input.Weight.Set {
+		if input.Weight.Value == nil {
+			return babyInput{}, errors.New("weight 不能为 null")
+		}
+		state.Weight = input.Weight.Value
+	}
+	if input.IsPremature.Set {
+		if input.IsPremature.Value == nil {
+			return babyInput{}, errors.New("is_premature 不能为 null")
+		}
+		state.IsPremature = boolPointerFlexible(bool(*input.IsPremature.Value))
+	}
+	if input.Color.Set {
+		if input.Color.Value == nil {
+			return babyInput{}, errors.New("color 不能为 null")
+		}
+		state.Color = *input.Color.Value
+	}
+	return normalizeBabyInput(state)
+}
+
+func boolPointerFlexible(value bool) *flexibleBool {
+	converted := flexibleBool(value)
+	return &converted
+}
+
 func (a *App) getBabies(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.queryMaps(r.Context(),
-		"SELECT * FROM babies ORDER BY id")
+	page, pageSize, err := paginationParams(r)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
+	total, err := a.countRows(r.Context(), "SELECT COUNT(*) FROM babies")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载婴儿列表失败")
+		return
+	}
+	rows, err := a.queryBabyDTOs(r.Context(),
+		"SELECT "+babySelectColumns+" FROM babies ORDER BY id LIMIT ? OFFSET ?",
+		pageSize, pageOffset(page, pageSize))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载婴儿列表失败")
 		return
@@ -204,8 +276,10 @@ func (a *App) getBabies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"data":           rows,
 		"babies":         rows,
 		"active_baby_id": activeBabyID,
+		"pagination":     paginationFor(total, page, pageSize),
 	})
 }
 
@@ -215,35 +289,43 @@ func (a *App) createBaby(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "仅管理员可添加婴儿")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
+	raw, err := readJSONBody(w, r, false)
+	if err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	var input babyInput
+	if err := decodeJSONPayload(raw, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式无效")
 		return
 	}
 	baby, err := normalizeBabyInput(input)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
-	result, err := a.db.ExecContext(r.Context(),
-		`INSERT INTO babies (name, gender, birth_date, weight, is_premature, color)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		baby["name"], baby["gender"], baby["birth_date"], baby["weight"], baby["is_premature"], baby["color"],
-	)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "添加婴儿失败")
-		return
-	}
-	id, _ := result.LastInsertId()
-	a.addLog(r.Context(), user, "添加婴儿", "baby", id, stringValue(baby["name"]))
-	created, err := a.queryOne(r.Context(), "SELECT * FROM babies WHERE id = ?", id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"message": "已添加",
-		"baby":    created,
+	a.runIdempotentJSON(w, r, raw, func(target http.ResponseWriter) {
+		result, err := a.db.ExecContext(r.Context(),
+			`INSERT INTO babies (name, gender, birth_date, weight, is_premature, color)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			baby.Name, baby.Gender, baby.BirthDate, *baby.Weight,
+			boolToInt(bool(*baby.IsPremature)), baby.Color,
+		)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "添加婴儿失败")
+			return
+		}
+		id, _ := result.LastInsertId()
+		a.addLog(r.Context(), user, "添加婴儿", "baby", id, baby.Name)
+		created, err := a.babyDTOByID(r.Context(), id)
+		if err != nil {
+			writeError(target, http.StatusInternalServerError, "加载婴儿信息失败")
+			return
+		}
+		writeJSON(target, http.StatusCreated, map[string]any{
+			"message": "已添加",
+			"baby":    created,
+		})
 	})
 }
 
@@ -253,47 +335,11 @@ func (a *App) updateBabyByID(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "仅管理员可修改")
 		return
 	}
-	id := pathID(r)
-	existing, err := a.queryOne(r.Context(), "SELECT * FROM babies WHERE id = ?", id)
-	if isNoRows(err) {
-		writeError(w, http.StatusNotFound, "未找到婴儿信息")
+	id, ok := requirePathID(w, r)
+	if !ok {
 		return
 	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
-		return
-	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
-		return
-	}
-	for key, value := range existing {
-		if _, ok := input[key]; !ok {
-			input[key] = value
-		}
-	}
-	baby, err := normalizeBabyInput(input)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if _, err := a.db.ExecContext(r.Context(),
-		`UPDATE babies
-		 SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ?, color = ?
-		 WHERE id = ?`,
-		baby["name"], baby["gender"], baby["birth_date"], baby["weight"], baby["is_premature"], baby["color"], id,
-	); err != nil {
-		writeError(w, http.StatusInternalServerError, "更新婴儿信息失败")
-		return
-	}
-	a.addLog(r.Context(), user, "修改婴儿信息", "baby", id, stringValue(baby["name"]))
-	updated, err := a.queryOne(r.Context(), "SELECT * FROM babies WHERE id = ?", id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"message": "已更新", "baby": updated})
+	a.updateBabyRecord(w, r, user, id)
 }
 
 func (a *App) activateBaby(w http.ResponseWriter, r *http.Request) {
@@ -302,8 +348,19 @@ func (a *App) activateBaby(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
-	id := pathID(r)
-	baby, err := a.queryOne(r.Context(), "SELECT * FROM babies WHERE id = ?", id)
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
+	a.activateBabyByID(w, r, user, id)
+}
+
+func (a *App) activateBabyByID(w http.ResponseWriter, r *http.Request, user map[string]any, id int64) {
+	if !isApproved(user) {
+		writeError(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	baby, err := a.babyDTOByID(r.Context(), id)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "未找到婴儿信息")
 		return
@@ -312,7 +369,12 @@ func (a *App) activateBaby(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
 		return
 	}
-	a.setSession(w, sessionState{UserID: userID(user), ActiveBabyID: id})
+	session, _ := a.sessionFromRequest(r)
+	a.setSession(w, sessionState{
+		UserID:         userID(user),
+		ActiveBabyID:   id,
+		SessionVersion: session.SessionVersion,
+	})
 	if state := requestStateFrom(r.Context()); state != nil {
 		state.ActiveBabyID = id
 	}
@@ -323,15 +385,72 @@ func (a *App) activateBaby(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (a *App) updateAuthPreferences(w http.ResponseWriter, r *http.Request) {
+	user := apiUser(r)
+	var input authPreferencesInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	if input.ActiveBabyID <= 0 {
+		writeValidationError(w, "active_baby_id 必须是正整数", nil)
+		return
+	}
+	a.activateBabyByID(w, r, user, input.ActiveBabyID)
+}
+
+func (a *App) updateBabyRecord(w http.ResponseWriter, r *http.Request, user map[string]any, id int64) {
+	existing, err := a.babyDTOByID(r.Context(), id)
+	if isNoRows(err) {
+		writeError(w, http.StatusNotFound, "未找到婴儿信息")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		return
+	}
+	var input babyPatchInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	baby, err := applyBabyPatch(existing, input)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
+	result, err := a.db.ExecContext(r.Context(),
+		`UPDATE babies
+		 SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ?, color = ?
+		 WHERE id = ?`,
+		baby.Name, baby.Gender, baby.BirthDate, *baby.Weight,
+		boolToInt(bool(*baby.IsPremature)), baby.Color, id,
+	)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "更新婴儿信息失败")
+		return
+	}
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "未找到婴儿信息")
+		return
+	}
+	a.addLog(r.Context(), user, "修改婴儿信息", "baby", id, baby.Name)
+	updated, err := a.babyDTOByID(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": "已更新", "baby": updated})
+}
+
 func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 	user := apiUser(r)
 	if !isAdmin(user) {
 		writeError(w, http.StatusForbidden, "仅管理员可删除婴儿")
 		return
 	}
-	id := pathID(r)
-	if id <= 0 {
-		writeError(w, http.StatusBadRequest, "婴儿 ID 无效")
+	id, ok := requirePathID(w, r)
+	if !ok {
 		return
 	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -340,22 +459,22 @@ func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	var count int
-	if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM babies").Scan(&count); err != nil {
-		writeError(w, http.StatusInternalServerError, "删除婴儿失败")
-		return
-	}
-	if count <= 1 {
-		writeError(w, http.StatusBadRequest, "至少保留一个婴儿")
-		return
-	}
-	baby, err := queryOneTx(r.Context(), tx, "SELECT * FROM babies WHERE id = ?", id)
+	baby, err := queryOneTx(r.Context(), tx, "SELECT name FROM babies WHERE id = ?", id)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "未找到婴儿信息")
 		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
+		return
+	}
+	var count int
+	if err := tx.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM babies").Scan(&count); err != nil {
+		writeError(w, http.StatusInternalServerError, "删除婴儿失败")
+		return
+	}
+	if count <= 1 {
+		writeError(w, http.StatusConflict, "至少保留一个婴儿")
 		return
 	}
 	for _, table := range []string{
@@ -403,7 +522,12 @@ func (a *App) deleteBaby(w http.ResponseWriter, r *http.Request) {
 	}
 	if state := requestStateFrom(r.Context()); state != nil && state.ActiveBabyID == id {
 		state.ActiveBabyID = remainingID
-		a.setSession(w, sessionState{UserID: userID(user), ActiveBabyID: remainingID})
+		session, _ := a.sessionFromRequest(r)
+		a.setSession(w, sessionState{
+			UserID:         userID(user),
+			ActiveBabyID:   remainingID,
+			SessionVersion: session.SessionVersion,
+		})
 	}
 	a.addLog(r.Context(), user, "删除婴儿", "baby", id, stringValue(baby["name"]))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -433,8 +557,45 @@ func (a *App) updateSyncSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input syncSettings
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+	if r.Method == http.MethodPatch {
+		var patch syncSettingsPatchInput
+		if err := decodeJSON(w, r, &patch); err != nil {
+			writeRequestDecodeError(w, err)
+			return
+		}
+		if !patch.Enabled.Set && !patch.RecordTypes.Set && !patch.TargetBabyIDs.Set {
+			writeValidationError(w, "至少提交一个同步设置项", nil)
+			return
+		}
+		existing, err := a.readSyncSettings(r.Context(), a.db)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "加载同步设置失败")
+			return
+		}
+		input = existing
+		if patch.Enabled.Set {
+			if patch.Enabled.Value == nil {
+				writeValidationError(w, "enabled 不能为 null", nil)
+				return
+			}
+			input.Enabled = *patch.Enabled.Value
+		}
+		if patch.RecordTypes.Set {
+			if patch.RecordTypes.Value == nil {
+				writeValidationError(w, "record_types 不能为 null", nil)
+				return
+			}
+			input.RecordTypes = append([]string{}, (*patch.RecordTypes.Value)...)
+		}
+		if patch.TargetBabyIDs.Set {
+			if patch.TargetBabyIDs.Value == nil {
+				writeValidationError(w, "target_baby_ids 不能为 null", nil)
+				return
+			}
+			input.TargetBabyIDs = append([]int64{}, (*patch.TargetBabyIDs.Value)...)
+		}
+	} else if err := decodeJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
 		return
 	}
 	sourceID, err := a.requestBabyID(r)
@@ -444,7 +605,7 @@ func (a *App) updateSyncSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	normalized, err := a.normalizeSyncSettings(r.Context(), a.db, input, sourceID)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeValidationError(w, err.Error(), nil)
 		return
 	}
 	body, err := json.Marshal(normalized)

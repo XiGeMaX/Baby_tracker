@@ -142,12 +142,13 @@ func databaseIsFreshDefault(path string) (bool, error) {
 		return false, nil
 	}
 
-	var initializedCount int
-	if err := db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM settings WHERE key = 'admin_password_initialized'").Scan(&initializedCount); err != nil {
+	var initialized string
+	initializedErr := db.QueryRowContext(ctx,
+		"SELECT value FROM settings WHERE key = 'admin_password_initialized'").Scan(&initialized)
+	if initializedErr != nil && !errors.Is(initializedErr, sql.ErrNoRows) {
 		return false, nil
 	}
-	if initializedCount > 0 {
+	if initializedErr == nil && initialized != "0" {
 		return false, nil
 	}
 

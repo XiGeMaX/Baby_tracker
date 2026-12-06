@@ -58,10 +58,15 @@ func sessionCookieFromResponse(t *testing.T, response *httptest.ResponseRecorder
 
 func sessionCookieForTest(t *testing.T, application *App, userID, babyID int64) *http.Cookie {
 	t.Helper()
+	user, err := application.loadUser(t.Context(), userID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	payload, err := json.Marshal(sessionState{
-		UserID:       userID,
-		ActiveBabyID: babyID,
-		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
+		UserID:         userID,
+		ActiveBabyID:   babyID,
+		SessionVersion: intValue(user["session_version"]),
+		ExpiresAt:      time.Now().Add(time.Hour).Unix(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -99,11 +104,18 @@ func TestBabyCrudPermissionsAndActiveSession(t *testing.T) {
 		cookie := loginAsAdmin(t, application)
 		response := performRequest(application,
 			httptest.NewRequest(http.MethodDelete, "/api/babies/1", nil), cookie)
-		if response.Code != http.StatusBadRequest {
+		if response.Code != http.StatusConflict {
 			t.Fatalf("delete last baby status = %d, body = %s", response.Code, response.Body.String())
 		}
 		if count := tableCount(t, application, "babies"); count != 1 {
 			t.Fatalf("babies after rejected delete = %d, want 1", count)
+		}
+
+		missing := performRequest(application,
+			httptest.NewRequest(http.MethodDelete, "/api/babies/999999", nil), cookie)
+		if missing.Code != http.StatusNotFound {
+			t.Fatalf("delete missing baby status = %d, body = %s",
+				missing.Code, missing.Body.String())
 		}
 	})
 
@@ -248,9 +260,17 @@ func TestBabyColorCrudAndPageTheme(t *testing.T) {
 	invalidCreate := httptest.NewRequest(http.MethodPost, "/api/babies",
 		strings.NewReader(`{"name":"无效颜色","color":"sky-blue"}`))
 	invalidCreate.Header.Set("Content-Type", "application/json")
-	if response := performRequest(application, invalidCreate, cookie); response.Code != http.StatusBadRequest {
+	invalidCreateResponse := performRequest(application, invalidCreate, cookie)
+	if invalidCreateResponse.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid color status = %d, want %d, body = %s",
-			response.Code, http.StatusBadRequest, response.Body.String())
+			invalidCreateResponse.Code, http.StatusUnprocessableEntity, invalidCreateResponse.Body.String())
+	}
+	var invalidCreatePayload apiErrorEnvelope
+	if err := json.Unmarshal(invalidCreateResponse.Body.Bytes(), &invalidCreatePayload); err != nil {
+		t.Fatal(err)
+	}
+	if invalidCreatePayload.Error.Code != "VALIDATION_ERROR" {
+		t.Fatalf("invalid color error code = %q, want VALIDATION_ERROR", invalidCreatePayload.Error.Code)
 	}
 
 	updateRequest := httptest.NewRequest(http.MethodPut, "/api/babies/"+strconvFormat(babyID),
@@ -572,7 +592,7 @@ func TestMultiBabyTrendsCSVBackupAndHAStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	version, err := backupVersionNumber(backup.Version)
-	if err != nil || version != 3 {
+	if err != nil || version != currentBackupVersion {
 		t.Fatalf("backup version = %v, err = %v", backup.Version, err)
 	}
 	var secondBabyColor string

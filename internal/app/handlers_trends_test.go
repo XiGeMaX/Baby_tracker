@@ -44,9 +44,10 @@ func TestGrowthLogMigrationPreservesWeightsAndAllowsHeightOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	application, err := New(context.Background(), Config{
-		DataDir:       dataDir,
-		WebDir:        webDir,
-		SessionSecret: "test-secret",
+		DataDir:              dataDir,
+		WebDir:               webDir,
+		SessionSecret:        "test-secret",
+		InitialAdminPassword: "admin123",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +94,10 @@ func TestGrowthLogMigrationPreservesWeightsAndAllowsHeightOnly(t *testing.T) {
 	}
 
 	cookie := loginAsAdmin(t, application)
-	response := performRequest(application, httptest.NewRequest(http.MethodPost, "/api/growth-logs",
-		strings.NewReader(`{"height":62.5,"recorded_date":"`+today().Format("2006-01-02")+`","note":""}`)), cookie)
+	request := httptest.NewRequest(http.MethodPost, "/api/growth-logs",
+		strings.NewReader(`{"height":62.5,"recorded_date":"`+today().Format("2006-01-02")+`","note":""}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := performRequest(application, request, cookie)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create height-only growth log status = %d, body = %s", response.Code, response.Body.String())
 	}
@@ -257,13 +260,15 @@ func TestGrowthLogsListIncludesRecordsOutsideTrendRange(t *testing.T) {
 	if logsResponse.Code != http.StatusOK {
 		t.Fatalf("growth logs status = %d, body = %s", logsResponse.Code, logsResponse.Body.String())
 	}
-	var logs []struct {
-		RecordedDate string `json:"recorded_date"`
+	var logsPayload struct {
+		Data []struct {
+			RecordedDate string `json:"recorded_date"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(logsResponse.Body.Bytes(), &logs); err != nil {
+	if err := json.Unmarshal(logsResponse.Body.Bytes(), &logsPayload); err != nil {
 		t.Fatal(err)
 	}
-	if len(logs) != 2 || logs[1].RecordedDate != olderDate {
-		t.Fatalf("growth logs = %+v, want records through %s", logs, olderDate)
+	if len(logsPayload.Data) != 2 || logsPayload.Data[1].RecordedDate != olderDate {
+		t.Fatalf("growth logs = %+v, want records through %s", logsPayload.Data, olderDate)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -94,9 +96,10 @@ func TestBabyScopeMigrationPreservesLegacyRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	application, err := New(ctx, Config{
-		DataDir:       dataDir,
-		WebDir:        webDir,
-		SessionSecret: "test-secret",
+		DataDir:              dataDir,
+		WebDir:               webDir,
+		SessionSecret:        "test-secret",
+		InitialAdminPassword: "admin123",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -197,4 +200,142 @@ func TestBabyScopeMigrationPreservesLegacyRows(t *testing.T) {
 	if loginPayload.ActiveBabyID != 7 {
 		t.Fatalf("first login active baby = %d, want earliest baby 7", loginPayload.ActiveBabyID)
 	}
+}
+
+func TestNewDatabaseDoesNotUsePublicDefaultAdminPassword(t *testing.T) {
+	dataDir := t.TempDir()
+	application, err := New(t.Context(), Config{
+		DataDir:       dataDir,
+		WebDir:        webDirForTest(t),
+		SessionSecret: "test-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := application.Close(); err != nil {
+			t.Errorf("close app: %v", err)
+		}
+	})
+
+	var passwordHash string
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT password_hash FROM users WHERE role = 'admin'").Scan(&passwordHash); err != nil {
+		t.Fatal(err)
+	}
+	if checkPassword(passwordHash, "admin123") {
+		t.Fatal("new database still uses the public default administrator password")
+	}
+	var initialized string
+	if err := application.db.QueryRowContext(t.Context(), `
+		SELECT value FROM settings WHERE key = 'admin_password_initialized'`).Scan(&initialized); err != nil {
+		t.Fatal(err)
+	}
+	if initialized != "0" {
+		t.Fatalf("admin_password_initialized = %q, want 0", initialized)
+	}
+}
+
+func TestInvalidBootstrapPasswordDoesNotCreateDatabase(t *testing.T) {
+	dataDir := t.TempDir()
+	_, err := New(t.Context(), Config{
+		DataDir:              dataDir,
+		WebDir:               webDirForTest(t),
+		SessionSecret:        "test-secret",
+		InitialAdminPassword: "short",
+	})
+	if err == nil {
+		t.Fatal("expected invalid bootstrap password to fail")
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, "baby.db")); !os.IsNotExist(statErr) {
+		t.Fatalf("database was created after invalid bootstrap password: %v", statErr)
+	}
+}
+
+func TestExistingPublicDefaultAdminPasswordIsRotated(t *testing.T) {
+	dataDir := t.TempDir()
+	createUserDatabase(t, dataDir, "admin", hashPassword("admin123"))
+	application, err := New(t.Context(), Config{
+		DataDir:              dataDir,
+		WebDir:               webDirForTest(t),
+		SessionSecret:        "test-secret",
+		InitialAdminPassword: "rotated-admin-password",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := application.Close(); err != nil {
+			t.Errorf("close app: %v", err)
+		}
+	})
+
+	var passwordHash string
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT password_hash FROM users WHERE username = 'admin'").Scan(&passwordHash); err != nil {
+		t.Fatal(err)
+	}
+	if checkPassword(passwordHash, "admin123") {
+		t.Fatal("existing database still accepts the public default administrator password")
+	}
+	if !checkPassword(passwordHash, "rotated-admin-password") {
+		t.Fatal("existing administrator password was not replaced with the bootstrap password")
+	}
+	var initialized string
+	if err := application.db.QueryRowContext(t.Context(), `
+		SELECT value FROM settings WHERE key = 'admin_password_initialized'`).Scan(&initialized); err != nil {
+		t.Fatal(err)
+	}
+	if initialized != "0" {
+		t.Fatalf("admin_password_initialized = %q, want 0", initialized)
+	}
+	if response := attemptLogin(t, application, "admin", "rotated-admin-password"); response.Code != http.StatusOK {
+		t.Fatalf("login with rotated password status = %d, body = %s",
+			response.Code, response.Body.String())
+	}
+}
+
+func TestBootstrapAdminPasswordSetupSurvivesRestart(t *testing.T) {
+	dataDir := t.TempDir()
+	cfg := Config{
+		DataDir:              dataDir,
+		WebDir:               webDirForTest(t),
+		SessionSecret:        "test-secret",
+		InitialAdminPassword: "bootstrap-password",
+	}
+	application, err := New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := application.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	application, err = New(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := application.Close(); err != nil {
+			t.Errorf("close app: %v", err)
+		}
+	})
+
+	var initialized string
+	if err := application.db.QueryRowContext(t.Context(), `
+		SELECT value FROM settings WHERE key = 'admin_password_initialized'`).Scan(&initialized); err != nil {
+		t.Fatal(err)
+	}
+	if initialized != "0" {
+		t.Fatalf("admin_password_initialized after restart = %q, want 0", initialized)
+	}
+
+	login := attemptLogin(t, application, "admin", "bootstrap-password")
+	if login.Code != http.StatusOK {
+		t.Fatalf("bootstrap login status = %d, body = %s", login.Code, login.Body.String())
+	}
+	cookie := sessionCookieFromResponse(t, login, nil)
+	response := performRequest(application,
+		httptest.NewRequest(http.MethodGet, "/api/records/today", nil), cookie)
+	assertAPIError(t, response, http.StatusForbidden, "PASSWORD_SETUP_REQUIRED")
 }

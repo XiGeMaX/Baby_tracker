@@ -43,7 +43,7 @@ func createDefaultDatabase(t *testing.T, dataDir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	application := &App{db: db}
+	application := &App{db: db, cfg: Config{InitialAdminPassword: "admin123"}}
 	if err := application.initDatabase(context.Background(), true); err != nil {
 		_ = db.Close()
 		t.Fatal(err)

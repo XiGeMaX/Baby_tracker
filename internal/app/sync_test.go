@@ -25,6 +25,18 @@ func putSyncSettingsForTest(
 	return performRequest(application, request, cookie)
 }
 
+func patchSyncSettingsForTest(
+	t *testing.T,
+	application *App,
+	cookie *http.Cookie,
+	body string,
+) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPatch, "/api/sync-settings", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	return performRequest(application, request, cookie)
+}
+
 func createQuickButtonForTest(t *testing.T, application *App, label string) int64 {
 	t.Helper()
 	result, err := application.db.ExecContext(context.Background(), `
@@ -64,22 +76,22 @@ func TestSyncSettingsValidationAndNormalization(t *testing.T) {
 		{
 			name:       "enabled requires record type",
 			settings:   syncSettings{Enabled: true, TargetBabyIDs: []int64{secondBabyID}},
-			wantStatus: http.StatusBadRequest,
+			wantStatus: http.StatusUnprocessableEntity,
 		},
 		{
 			name:       "enabled requires target",
 			settings:   syncSettings{Enabled: true, RecordTypes: []string{"feed"}},
-			wantStatus: http.StatusBadRequest,
+			wantStatus: http.StatusUnprocessableEntity,
 		},
 		{
 			name:       "rejects unsupported type",
 			settings:   syncSettings{Enabled: true, RecordTypes: []string{"unknown"}, TargetBabyIDs: []int64{secondBabyID}},
-			wantStatus: http.StatusBadRequest,
+			wantStatus: http.StatusUnprocessableEntity,
 		},
 		{
 			name:       "rejects missing target",
 			settings:   syncSettings{Enabled: true, RecordTypes: []string{"feed"}, TargetBabyIDs: []int64{9999}},
-			wantStatus: http.StatusBadRequest,
+			wantStatus: http.StatusUnprocessableEntity,
 		},
 	}
 	for _, test := range tests {
@@ -153,9 +165,47 @@ func TestSyncSettingsFollowActiveSourceBaby(t *testing.T) {
 		RecordTypes:   []string{"feed"},
 		TargetBabyIDs: []int64{secondBabyID},
 	})
-	if invalid.Code != http.StatusBadRequest {
+	if invalid.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("source baby as target status = %d, want %d, body = %s",
-			invalid.Code, http.StatusBadRequest, invalid.Body.String())
+			invalid.Code, http.StatusUnprocessableEntity, invalid.Body.String())
+	}
+}
+
+func TestPatchSyncSettingsPreservesUnsubmittedFields(t *testing.T) {
+	application := newTestApp(t)
+	cookie := loginAsAdmin(t, application)
+	secondBabyID := insertTestBaby(t, application, "二宝")
+	thirdBabyID := insertTestBaby(t, application, "三宝")
+
+	configured := putSyncSettingsForTest(t, application, cookie, syncSettings{
+		Enabled:       true,
+		RecordTypes:   []string{"feed", "vaccine"},
+		TargetBabyIDs: []int64{secondBabyID},
+	})
+	if configured.Code != http.StatusOK {
+		t.Fatalf("configure sync status = %d, body = %s", configured.Code, configured.Body.String())
+	}
+
+	patched := patchSyncSettingsForTest(t, application, cookie,
+		`{"target_baby_ids":[`+strconvFormat(thirdBabyID)+`]}`)
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch sync status = %d, body = %s", patched.Code, patched.Body.String())
+	}
+	var payload syncSettings
+	if err := json.Unmarshal(patched.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !payload.Enabled ||
+		len(payload.RecordTypes) != 2 ||
+		len(payload.TargetBabyIDs) != 1 ||
+		payload.TargetBabyIDs[0] != thirdBabyID {
+		t.Fatalf("patched sync settings = %+v", payload)
+	}
+
+	emptyPatch := patchSyncSettingsForTest(t, application, cookie, `{}`)
+	if emptyPatch.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("empty sync patch status = %d, body = %s",
+			emptyPatch.Code, emptyPatch.Body.String())
 	}
 }
 
@@ -257,7 +307,7 @@ func TestCreateRecordSyncCoversWebQuickHAVaccineAndMCP(t *testing.T) {
 		response := performRequest(application, httptest.NewRequest(http.MethodPost, "/api/vaccine/record",
 			strings.NewReader(`{"vaccine_name":"测试疫苗","dose_index":1,"vaccinated_date":"2025-03-01"}`)),
 			cookie)
-		if response.Code != http.StatusOK {
+		if response.Code != http.StatusCreated {
 			t.Fatalf("vaccine status = %d, body = %s", response.Code, response.Body.String())
 		}
 		var count int
@@ -274,7 +324,7 @@ func TestCreateRecordSyncCoversWebQuickHAVaccineAndMCP(t *testing.T) {
 		response := performRequest(application, httptest.NewRequest(http.MethodPost, "/api/vaccine/record",
 			strings.NewReader(`{"vaccine_name":"测试疫苗","dose_index":1,"vaccinated_date":"2025-03-02","note":"source update"}`)),
 			cookie)
-		if response.Code != http.StatusOK {
+		if response.Code != http.StatusCreated {
 			t.Fatalf("vaccine update status = %d, body = %s", response.Code, response.Body.String())
 		}
 		if strings.Contains(response.Body.String(), `"synced_baby_ids"`) {
@@ -310,7 +360,7 @@ func TestCreateRecordSyncCoversWebQuickHAVaccineAndMCP(t *testing.T) {
 		response := performRequest(application, httptest.NewRequest(http.MethodPost, "/api/vaccine/record",
 			strings.NewReader(`{"vaccine_name":"独立疫苗","dose_index":1,"vaccinated_date":"2025-04-01"}`)),
 			cookie)
-		if response.Code != http.StatusOK {
+		if response.Code != http.StatusCreated {
 			t.Fatalf("independent vaccine status = %d, body = %s", response.Code, response.Body.String())
 		}
 		var payload struct {

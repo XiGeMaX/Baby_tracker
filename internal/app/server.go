@@ -14,7 +14,7 @@ import (
 )
 
 // Bump when browser-loaded styles or scripts change so open clients fetch matching assets.
-const assetVersion = "2026-12-06.1"
+const assetVersion = "2026-12-06.2"
 
 func (a *App) basePathMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -149,9 +149,11 @@ func (w *htmlRewriteWriter) Flush() {
 
 func (a *App) staticHandler() http.Handler {
 	staticDir := filepath.Join(a.cfg.WebDir, "static")
+	fileServer := http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cleanPath := strings.TrimPrefix(path.Clean(r.URL.Path), "/static/")
-		if cleanPath == "." || strings.HasPrefix(cleanPath, "../") {
+		localPath := filepath.FromSlash(cleanPath)
+		if cleanPath == "." || cleanPath == "" || !filepath.IsLocal(localPath) {
 			http.NotFound(w, r)
 			return
 		}
@@ -169,7 +171,7 @@ func (a *App) staticHandler() http.Handler {
 		} else if strings.HasSuffix(cleanPath, ".css") || strings.HasSuffix(cleanPath, ".js") {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
-		http.ServeFile(w, r, filepath.Join(staticDir, filepath.FromSlash(cleanPath)))
+		fileServer.ServeHTTP(w, r)
 	})
 }
 

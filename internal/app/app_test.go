@@ -23,9 +23,10 @@ func newTestApp(t *testing.T) *App {
 	}
 	ctx := context.Background()
 	application, err := New(ctx, Config{
-		DataDir:       t.TempDir(),
-		WebDir:        webDir,
-		SessionSecret: "test-secret",
+		DataDir:              t.TempDir(),
+		WebDir:               webDir,
+		SessionSecret:        "test-secret",
+		InitialAdminPassword: "admin123",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +62,9 @@ func loginAsAdmin(t *testing.T, application *App) *http.Cookie {
 }
 
 func performRequest(application *App, request *http.Request, cookie *http.Cookie) *httptest.ResponseRecorder {
+	if request.Body != nil && request.ContentLength != 0 && request.Header.Get("Content-Type") == "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
 	if cookie != nil {
 		request.AddCookie(cookie)
 	}
@@ -96,6 +100,19 @@ func TestExportAndBackupWork(t *testing.T) {
 	}
 	if backup.Tables == nil || len(backup.Tables) != len(backupColumns) {
 		t.Fatalf("backup tables = %d, want %d", len(backup.Tables), len(backupColumns))
+	}
+	if version := intValue(backup.Version); version != currentBackupVersion {
+		t.Fatalf("backup version = %d, want %d", version, currentBackupVersion)
+	}
+	var hasSessionVersion bool
+	for _, column := range backup.Tables["users"].Columns {
+		if column == "session_version" {
+			hasSessionVersion = true
+			break
+		}
+	}
+	if !hasSessionVersion {
+		t.Fatal("backup users table is missing session_version")
 	}
 }
 
@@ -177,6 +194,16 @@ func TestStaticAssetsRequireRevalidation(t *testing.T) {
 	}
 }
 
+func TestStaticHandlerRejectsTraversal(t *testing.T) {
+	application := newTestApp(t)
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/static/%2e%2e/README.md", nil)
+	application.staticHandler().ServeHTTP(response, request)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("traversal status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+}
+
 func TestLatestFeedUsesCrossDayAndIDTieBreak(t *testing.T) {
 	application := newTestApp(t)
 	ctx := context.Background()
@@ -214,8 +241,11 @@ func TestLatestFeedUsesCrossDayAndIDTieBreak(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := intValue(latest["amount"]); got != 80 {
-		t.Fatalf("latest feed amount = %d, want 80", got)
+	if latest == nil || latest.Amount == nil {
+		t.Fatal("latest feed was not returned")
+	}
+	if got := *latest.Amount; got != 80 {
+		t.Fatalf("latest feed amount = %v, want 80", got)
 	}
 }
 
@@ -484,6 +514,56 @@ func TestBackupRestoreReplacesEmptyTablesAndRejectsInvalidColumns(t *testing.T) 
 	}
 	if count := tableCount(t, application, "records"); count != 0 {
 		t.Fatalf("records after empty restore = %d, want 0", count)
+	}
+}
+
+func TestLegacyBackupRestoreRotatesSessionVersionAndRefreshesCookie(t *testing.T) {
+	application := newTestApp(t)
+	oldCookie := loginAsAdmin(t, application)
+	admin, err := application.queryOne(t.Context(), `
+		SELECT id, username, password_hash, nickname, role, status, created_at
+		FROM users WHERE username = 'admin'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := mustBackupJSON(t, backupPayload{
+		Version: 3,
+		Tables: map[string]backupTable{
+			"users": {
+				Columns: []string{
+					"id", "username", "password_hash", "nickname", "role", "status", "created_at",
+				},
+				Rows: []map[string]any{admin},
+			},
+		},
+	})
+	response := performRestore(application, oldCookie, legacy)
+	if response.Code != http.StatusOK {
+		t.Fatalf("legacy restore status = %d, body = %s", response.Code, response.Body.String())
+	}
+	newCookie := sessionCookieFromResponse(t, response, nil)
+	if newCookie.Value == oldCookie.Value {
+		t.Fatal("legacy restore did not rotate the current session cookie")
+	}
+
+	oldSession := performRequest(application,
+		httptest.NewRequest(http.MethodGet, "/api/records/today", nil), oldCookie)
+	assertAPIError(t, oldSession, http.StatusUnauthorized, "UNAUTHORIZED")
+
+	newSession := performRequest(application,
+		httptest.NewRequest(http.MethodGet, "/api/records/today", nil), newCookie)
+	if newSession.Code != http.StatusOK {
+		t.Fatalf("refreshed session status = %d, body = %s", newSession.Code, newSession.Body.String())
+	}
+
+	var sessionVersion int64
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT session_version FROM users WHERE username = 'admin'").Scan(&sessionVersion); err != nil {
+		t.Fatal(err)
+	}
+	if sessionVersion <= 1 {
+		t.Fatalf("restored legacy session_version = %d, want a rotated value", sessionVersion)
 	}
 }
 

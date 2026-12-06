@@ -4,7 +4,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"io"
 	"math"
 	"net/http"
 	"os"
@@ -33,20 +32,6 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Expires", "0")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
-}
-
-func writeError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]any{"error": message})
-}
-
-func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
-	defer r.Body.Close()
-	decoder := json.NewDecoder(io.LimitReader(http.MaxBytesReader(w, r.Body, 2<<20), 2<<20))
-	decoder.UseNumber()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	return nil
 }
 
 func intValue(value any) int64 {
@@ -116,6 +101,10 @@ func toString(value any) string {
 		return ""
 	}
 	return string(raw)
+}
+
+func stringPointer(value string) *string {
+	return &value
 }
 
 func boolValue(value any) bool {
@@ -205,4 +194,24 @@ func isSensitiveSettingKey(key string) bool {
 	default:
 		return false
 	}
+}
+
+var publicSettingKeys = map[string]bool{
+	"show_lunar": true,
+}
+
+var adminSettingKeys = map[string]bool{
+	"custom_daily_target":   true,
+	"feeds_per_day":         true,
+	"milk_coefficients":     true,
+	"reminder_interval_min": true,
+	"show_lunar":            true,
+}
+
+func isAllowedSettingKey(key string, admin bool) bool {
+	key = strings.TrimSpace(key)
+	if publicSettingKeys[key] {
+		return true
+	}
+	return admin && adminSettingKeys[key]
 }

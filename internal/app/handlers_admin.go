@@ -2,9 +2,9 @@ package app
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -14,7 +14,7 @@ func (a *App) getBaby(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	baby, err := a.queryOne(r.Context(), "SELECT * FROM babies WHERE id = ?", babyID)
+	baby, err := a.babyDTOByID(r.Context(), babyID)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "未找到婴儿信息")
 		return
@@ -32,68 +32,12 @@ func (a *App) updateBaby(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "仅管理员可修改")
 		return
 	}
-	var input map[string]any
-	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
-		return
-	}
-	name := strings.TrimSpace(stringValue(input["name"]))
-	if name == "" {
-		name = "宝宝"
-	}
-	gender := strings.TrimSpace(stringValue(input["gender"]))
-	if gender == "" {
-		gender = "male"
-	}
-	birthDate := strings.TrimSpace(stringValue(input["birth_date"]))
-	if birthDate == "" {
-		birthDate = today().Format("2006-01-02")
-	}
-	if _, err := parseDate(birthDate); err != nil {
-		writeError(w, http.StatusBadRequest, "出生日期格式无效")
-		return
-	}
-	weight := floatValue(input["weight"])
-	if weight <= 0 {
-		weight = 3
-	}
-	premature := 0
-	if boolValue(input["is_premature"]) {
-		premature = 1
-	}
 	babyID, err := a.requestScopedBabyID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	color := defaultBabyColor
-	if rawColor, ok := input["color"]; ok {
-		color, err = normalizeBabyColor(stringValue(rawColor))
-	} else {
-		var existingColor string
-		err = a.db.QueryRowContext(r.Context(), "SELECT color FROM babies WHERE id = ?", babyID).Scan(&existingColor)
-		if err == nil {
-			color, err = normalizeBabyColor(existingColor)
-		}
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "主题色必须是 #RRGGBB 格式")
-		return
-	}
-	_, err = a.db.ExecContext(r.Context(),
-		"UPDATE babies SET name = ?, gender = ?, birth_date = ?, weight = ?, is_premature = ?, color = ? WHERE id = ?",
-		name, gender, birthDate, weight, premature, color, babyID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "更新婴儿信息失败")
-		return
-	}
-	kind := "足月儿"
-	if premature == 1 {
-		kind = "早产儿"
-	}
-	a.addLog(r.Context(), user, "修改婴儿信息", "baby", babyID,
-		fmt.Sprintf("%s/%skg/%s", name, formatNumber(weight), kind))
-	writeJSON(w, http.StatusOK, map[string]any{"message": "已更新"})
+	a.updateBabyRecord(w, r, user, babyID)
 }
 
 func (a *App) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -102,27 +46,36 @@ func (a *App) getSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载设置失败")
 		return
 	}
-	for key := range settings {
-		if isSensitiveSettingKey(key) {
-			delete(settings, key)
+	admin := isAdmin(apiUser(r))
+	filtered := make(map[string]string, len(settings))
+	for key, value := range settings {
+		if isAllowedSettingKey(key, admin) {
+			filtered[key] = value
 		}
 	}
-	writeJSON(w, http.StatusOK, settings)
+	writeJSON(w, http.StatusOK, filtered)
 }
 
 func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	user := apiUser(r)
 	var input map[string]any
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+		writeRequestDecodeError(w, err)
 		return
 	}
-	if !isAdmin(user) {
-		for key := range input {
-			if key != "show_lunar" {
-				writeError(w, http.StatusForbidden, "仅管理员可修改")
+	admin := isAdmin(user)
+	if len(input) == 0 {
+		writeValidationError(w, "至少提交一个设置项", nil)
+		return
+	}
+	for key := range input {
+		if !isAllowedSettingKey(key, admin) {
+			if isAllowedSettingKey(key, true) {
+				writeError(w, http.StatusForbidden, "仅管理员可修改该设置")
 				return
 			}
+			writeValidationError(w, "不支持的设置项: "+key, nil)
+			return
 		}
 	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -137,18 +90,11 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		if strings.TrimSpace(key) == "" {
-			continue
-		}
-		if key == mcpEnabledSetting || key == mcpPermissionSetting {
-			writeError(w, http.StatusBadRequest, "MCP 配置需使用专用接口")
+		value, validationMessage := normalizeSettingValue(key, input[key])
+		if validationMessage != "" {
+			writeValidationError(w, validationMessage, map[string]string{"key": key})
 			return
 		}
-		if isSensitiveSettingKey(key) {
-			writeError(w, http.StatusBadRequest, "密钥设置需使用专用接口")
-			return
-		}
-		value := stringValue(input[key])
 		if _, err := tx.ExecContext(r.Context(),
 			`INSERT INTO settings (key, value) VALUES (?, ?)
 			 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now','localtime')`,
@@ -166,16 +112,109 @@ func (a *App) updateSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"message": "设置已更新"})
 }
 
+func normalizeSettingValue(key string, value any) (string, string) {
+	switch key {
+	case "show_lunar":
+		enabled, ok := normalizeSettingBool(value)
+		if !ok {
+			return "", "show_lunar 必须是 1、0、true 或 false"
+		}
+		if enabled {
+			return "1", ""
+		}
+		return "0", ""
+	case "feeds_per_day":
+		parsed, ok := settingInteger(value)
+		if !ok || parsed < 1 || parsed > 24 {
+			return "", "feeds_per_day 需在 1-24 之间"
+		}
+		return strconv.FormatInt(parsed, 10), ""
+	case "reminder_interval_min":
+		parsed, ok := settingInteger(value)
+		if !ok || parsed < 15 || parsed > 1440 {
+			return "", "reminder_interval_min 需在 15-1440 之间"
+		}
+		return strconv.FormatInt(parsed, 10), ""
+	case "custom_daily_target":
+		raw := strings.TrimSpace(stringValue(value))
+		if raw == "" {
+			return "", ""
+		}
+		parsed, err := strconv.ParseFloat(raw, 64)
+		if err != nil || validateFinite(parsed, "custom_daily_target", 0, 5000) != nil {
+			return "", "custom_daily_target 需在 0-5000 之间"
+		}
+		return raw, ""
+	case "milk_coefficients":
+		raw := strings.TrimSpace(stringValue(value))
+		var coefficients map[string]float64
+		if err := json.Unmarshal([]byte(raw), &coefficients); err != nil {
+			return "", "milk_coefficients 必须是数值对象"
+		}
+		for name, coefficient := range coefficients {
+			if strings.TrimSpace(name) == "" || validateFinite(coefficient, name, 0, 100000) != nil {
+				return "", "milk_coefficients 包含无效数值"
+			}
+		}
+		return raw, ""
+	default:
+		return "", "不支持的设置项"
+	}
+}
+
+func normalizeSettingBool(value any) (bool, bool) {
+	switch typed := value.(type) {
+	case bool:
+		return typed, true
+	case json.Number:
+		switch typed.String() {
+		case "1":
+			return true, true
+		case "0":
+			return false, true
+		}
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "1", "true", "yes", "on":
+			return true, true
+		case "0", "false", "no", "off":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func settingInteger(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case json.Number:
+		parsed, err := typed.Int64()
+		return parsed, err == nil
+	case string:
+		parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		return parsed, err == nil
+	case int:
+		return int64(typed), true
+	case int64:
+		return typed, true
+	default:
+		return 0, false
+	}
+}
+
 func (a *App) getMilkEstimate(w http.ResponseWriter, r *http.Request) {
 	babyID, err := a.requestScopedBabyID(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	baby, err := a.queryOne(r.Context(), "SELECT * FROM babies WHERE id = ?", babyID)
+	babyValue, err := a.babyDTOByID(r.Context(), babyID)
 	if err != nil && !isNoRows(err) {
 		writeError(w, http.StatusInternalServerError, "加载婴儿信息失败")
 		return
+	}
+	var baby *babyDTO
+	if err == nil {
+		baby = &babyValue
 	}
 	settings, err := a.settingsMap(r.Context())
 	if err != nil {
@@ -195,53 +234,61 @@ func (a *App) getUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	users, err := a.queryMaps(r.Context(),
-		"SELECT id, username, nickname, role, status, created_at FROM users ORDER BY created_at DESC, id DESC")
+	page, pageSize, err := paginationParams(r)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
+	}
+	total, err := a.countRows(r.Context(), "SELECT COUNT(*) FROM users")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载用户失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, users)
+	rows, err := a.db.QueryContext(r.Context(), `
+		SELECT id, username, nickname, role, status, created_at
+		FROM users ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+		pageSize, pageOffset(page, pageSize))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载用户失败")
+		return
+	}
+	defer rows.Close()
+	users := make([]userDTO, 0)
+	for rows.Next() {
+		var user userDTO
+		if err := rows.Scan(
+			&user.ID, &user.Username, &user.Nickname, &user.Role, &user.Status, &user.CreatedAt,
+		); err != nil {
+			writeError(w, http.StatusInternalServerError, "加载用户失败")
+			return
+		}
+		users = append(users, user)
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "加载用户失败")
+		return
+	}
+	writePaginated(w, users, total, page, pageSize)
 }
 
 func (a *App) approveUser(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(apiUser(r)) {
-		writeError(w, http.StatusForbidden, "无权限")
+	id, ok := requirePathID(w, r)
+	if !ok {
 		return
 	}
-	id := pathID(r)
-	target, _ := a.queryOne(r.Context(), "SELECT username FROM users WHERE id = ?", id)
-	if _, err := a.db.ExecContext(r.Context(),
-		"UPDATE users SET status = 'approved' WHERE id = ?", id); err != nil {
-		writeError(w, http.StatusInternalServerError, "批准用户失败")
-		return
-	}
-	detail := fmt.Sprintf("批准 %v", id)
-	if target != nil {
-		detail = fmt.Sprintf("批准 %s", stringValue(target["username"]))
-	}
-	a.addLog(r.Context(), apiUser(r), "审批用户", "user", id, detail)
-	writeJSON(w, http.StatusOK, map[string]any{"message": "已批准"})
+	a.patchUserByID(w, r, id, userPatchInput{Status: Optional[string]{
+		Set: true, Value: stringPointer("approved"),
+	}})
 }
 
 func (a *App) rejectUser(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(apiUser(r)) {
-		writeError(w, http.StatusForbidden, "无权限")
+	id, ok := requirePathID(w, r)
+	if !ok {
 		return
 	}
-	id := pathID(r)
-	target, _ := a.queryOne(r.Context(), "SELECT username FROM users WHERE id = ?", id)
-	if _, err := a.db.ExecContext(r.Context(),
-		"UPDATE users SET status = 'rejected' WHERE id = ?", id); err != nil {
-		writeError(w, http.StatusInternalServerError, "拒绝用户失败")
-		return
-	}
-	detail := fmt.Sprintf("拒绝 %v", id)
-	if target != nil {
-		detail = fmt.Sprintf("拒绝 %s", stringValue(target["username"]))
-	}
-	a.addLog(r.Context(), apiUser(r), "审批用户", "user", id, detail)
-	writeJSON(w, http.StatusOK, map[string]any{"message": "已拒绝"})
+	a.patchUserByID(w, r, id, userPatchInput{Status: Optional[string]{
+		Set: true, Value: stringPointer("rejected"),
+	}})
 }
 
 func (a *App) deleteUser(w http.ResponseWriter, r *http.Request) {
@@ -249,84 +296,91 @@ func (a *App) deleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	id := pathID(r)
-	target, err := a.queryOne(r.Context(), "SELECT * FROM users WHERE id = ?", id)
-	if err != nil && !isNoRows(err) {
+	id, ok := requirePathID(w, r)
+	if !ok {
+		return
+	}
+	target, err := a.queryOne(r.Context(),
+		"SELECT id, username, role, status FROM users WHERE id = ?", id)
+	if isNoRows(err) {
+		writeError(w, http.StatusNotFound, "用户不存在")
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载用户失败")
 		return
 	}
-	if target != nil && stringValue(target["role"]) == "admin" {
-		writeError(w, http.StatusBadRequest, "不能删除管理员")
+	if stringValue(target["role"]) == "admin" {
+		writeError(w, http.StatusConflict, "不能删除管理员")
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), "DELETE FROM users WHERE id = ?", id); err != nil {
+	result, err := a.db.ExecContext(r.Context(), "DELETE FROM users WHERE id = ?", id)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "删除用户失败")
 		return
 	}
-	detail := ""
-	if target != nil {
-		detail = stringValue(target["username"])
+	if affected, _ := result.RowsAffected(); affected == 0 {
+		writeError(w, http.StatusNotFound, "用户不存在")
+		return
 	}
-	a.addLog(r.Context(), apiUser(r), "删除用户", "user", id, detail)
+	a.addLog(r.Context(), apiUser(r), "删除用户", "user", id, stringValue(target["username"]))
 	writeJSON(w, http.StatusOK, map[string]any{"message": "已删除"})
 }
 
 func (a *App) resetUserPassword(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(apiUser(r)) {
-		writeError(w, http.StatusForbidden, "无权限")
+	id, ok := requirePathID(w, r)
+	if !ok {
 		return
 	}
 	var input struct {
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+		writeRequestDecodeError(w, err)
 		return
 	}
-	password := strings.TrimSpace(input.Password)
-	if !isPasswordLengthValid(password) {
-		writeError(w, http.StatusBadRequest, passwordLengthError)
-		return
-	}
-	id := pathID(r)
-	target, err := a.queryOne(r.Context(), "SELECT username FROM users WHERE id = ?", id)
-	if isNoRows(err) {
-		writeError(w, http.StatusNotFound, "用户不存在")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "加载用户失败")
-		return
-	}
-	if _, err := a.db.ExecContext(r.Context(),
-		"UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(password), id); err != nil {
-		writeError(w, http.StatusInternalServerError, "重置密码失败")
-		return
-	}
-	a.addLog(r.Context(), apiUser(r), "重置密码", "user", id,
-		"重置 "+stringValue(target["username"])+" 的密码")
-	writeJSON(w, http.StatusOK, map[string]any{"message": "密码已重置"})
+	a.patchUserByID(w, r, id, userPatchInput{Password: Optional[string]{
+		Set: true, Value: stringPointer(input.Password),
+	}})
 }
 
 func (a *App) updateUsername(w http.ResponseWriter, r *http.Request) {
-	if !isAdmin(apiUser(r)) {
-		writeError(w, http.StatusForbidden, "无权限")
+	id, ok := requirePathID(w, r)
+	if !ok {
 		return
 	}
 	var input struct {
 		Username string `json:"username"`
 	}
 	if err := decodeJSON(w, r, &input); err != nil {
-		writeError(w, http.StatusBadRequest, "请求格式无效")
+		writeRequestDecodeError(w, err)
 		return
 	}
-	username := strings.TrimSpace(input.Username)
-	if len([]rune(username)) < 2 {
-		writeError(w, http.StatusBadRequest, "用户名至少2个字符")
+	a.patchUserByID(w, r, id, userPatchInput{Username: Optional[string]{
+		Set: true, Value: &input.Username,
+	}})
+}
+
+func (a *App) updateUser(w http.ResponseWriter, r *http.Request) {
+	id, ok := requirePathID(w, r)
+	if !ok {
 		return
 	}
-	id := pathID(r)
-	target, err := a.queryOne(r.Context(), "SELECT username FROM users WHERE id = ?", id)
+	var input userPatchInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
+	a.patchUserByID(w, r, id, input)
+}
+
+func (a *App) patchUserByID(w http.ResponseWriter, r *http.Request, id int64, input userPatchInput) {
+	if !isAdmin(apiUser(r)) {
+		writeError(w, http.StatusForbidden, "无权限")
+		return
+	}
+	target, err := a.queryOne(r.Context(), `
+		SELECT id, username, role, status, session_version FROM users WHERE id = ?`, id)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "用户不存在")
 		return
@@ -335,26 +389,89 @@ func (a *App) updateUsername(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载用户失败")
 		return
 	}
-	existing, err := a.queryOne(r.Context(),
-		"SELECT id FROM users WHERE username = ? AND id != ?", username, id)
-	if err == nil && existing != nil {
-		writeError(w, http.StatusConflict, "用户名已存在")
+	if !input.Status.Set && !input.Username.Set && !input.Password.Set {
+		writeValidationError(w, "至少提交 status、username 或 password", nil)
 		return
 	}
-	if err != nil && !isNoRows(err) {
-		writeError(w, http.StatusInternalServerError, "检查用户名失败")
+
+	updates := make([]string, 0, 4)
+	args := make([]any, 0, 5)
+	logParts := make([]string, 0, 3)
+	passwordChanged := false
+	if input.Status.Set {
+		if input.Status.Value == nil {
+			writeValidationError(w, "status 不能为 null", nil)
+			return
+		}
+		status := strings.TrimSpace(*input.Status.Value)
+		if status != "pending" && status != "approved" && status != "rejected" {
+			writeValidationError(w, "status 只能是 pending、approved 或 rejected", nil)
+			return
+		}
+		if stringValue(target["role"]) == "admin" && status != "approved" {
+			writeError(w, http.StatusConflict, "不能停用管理员账号")
+			return
+		}
+		updates = append(updates, "status = ?")
+		args = append(args, status)
+		logParts = append(logParts, "状态→"+status)
+	}
+	if input.Username.Set {
+		if input.Username.Value == nil {
+			writeValidationError(w, "username 不能为 null", nil)
+			return
+		}
+		username := strings.TrimSpace(*input.Username.Value)
+		usernameLength := len([]rune(username))
+		if usernameLength < 2 {
+			writeValidationError(w, "用户名至少2个字符", nil)
+			return
+		}
+		if usernameLength > maxUsernameLength {
+			writeValidationError(w, "用户名不能超过64个字符", nil)
+			return
+		}
+		updates = append(updates, "username = ?")
+		args = append(args, username)
+		logParts = append(logParts, stringValue(target["username"])+"→"+username)
+	}
+	if input.Password.Set {
+		if input.Password.Value == nil || !isPasswordLengthValid(*input.Password.Value) {
+			writeValidationError(w, passwordLengthError, nil)
+			return
+		}
+		updates = append(updates, "password_hash = ?", "session_version = session_version + 1")
+		args = append(args, hashPassword(*input.Password.Value))
+		logParts = append(logParts, "重置密码")
+		passwordChanged = true
+	}
+	args = append(args, id)
+	query := "UPDATE users SET " + strings.Join(updates, ", ") + " WHERE id = ? RETURNING session_version"
+	var sessionVersion int64
+	if err := a.db.QueryRowContext(r.Context(), query, args...).Scan(&sessionVersion); err != nil {
+		if isUniqueConstraintError(err) {
+			writeErrorCode(w, http.StatusConflict, "USERNAME_ALREADY_EXISTS", "用户名已存在", nil)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "更新用户失败")
 		return
 	}
-	oldUsername := stringValue(target["username"])
-	if _, err := a.db.ExecContext(r.Context(),
-		"UPDATE users SET username = ? WHERE id = ?", username, id); err != nil {
-		writeError(w, http.StatusInternalServerError, "修改用户名失败")
-		return
+	a.addLog(r.Context(), apiUser(r), "更新用户", "user", id, strings.Join(logParts, "; "))
+	if passwordChanged && id == userID(apiUser(r)) {
+		session, _ := a.sessionFromRequest(r)
+		a.setSession(w, sessionState{
+			UserID:         id,
+			ActiveBabyID:   session.ActiveBabyID,
+			SessionVersion: sessionVersion,
+		})
 	}
-	a.addLog(r.Context(), apiUser(r), "修改用户名", "user", id, oldUsername+" → "+username)
+	updatedUsername := stringValue(target["username"])
+	if input.Username.Set && input.Username.Value != nil {
+		updatedUsername = strings.TrimSpace(*input.Username.Value)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"message":  "用户名已更新",
-		"username": username,
+		"message":  "用户已更新",
+		"username": updatedUsername,
 	})
 }
 
@@ -363,20 +480,39 @@ func (a *App) getAuditLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
-	limit := queryInt(r, "limit", 100)
-	if limit < 1 {
-		limit = 1
+	page, pageSize, err := paginationParams(r)
+	if err != nil {
+		writeValidationError(w, err.Error(), nil)
+		return
 	}
-	if limit > 500 {
-		limit = 500
-	}
-	logs, err := a.queryMaps(r.Context(),
-		"SELECT * FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT ?", limit)
+	total, err := a.countRows(r.Context(), "SELECT COUNT(*) FROM audit_logs")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "加载操作日志失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, logs)
+	rows, err := a.db.QueryContext(r.Context(), `
+		SELECT id, user_id, username, action, target_type, target_id, detail, created_at
+		FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+		pageSize, pageOffset(page, pageSize))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "加载操作日志失败")
+		return
+	}
+	defer rows.Close()
+	logs := make([]auditLogDTO, 0)
+	for rows.Next() {
+		value, err := scanAuditLog(rows)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "加载操作日志失败")
+			return
+		}
+		logs = append(logs, value)
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "加载操作日志失败")
+		return
+	}
+	writePaginated(w, logs, total, page, pageSize)
 }
 
 func (a *App) getStats(w http.ResponseWriter, r *http.Request) {

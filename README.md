@@ -16,12 +16,12 @@
 
 Baby Tracker 面向家庭自托管场景，覆盖喂养、排泄、体重、疫苗、健康随访和倒数日等记录，并支持同一家庭独立管理多个婴儿。服务端使用 Go 原生二进制，数据存储使用 SQLite，前端为服务端模板和原生 JavaScript，所有前端依赖均随仓库提供，不依赖公网 CDN。
 
-首次启动会创建默认管理员：
+全新数据库首次启动会创建管理员：
 
 - 用户名：`admin`
-- 初始密码：`admin123`
+- 初始密码：随机生成，并仅在首次初始化时写入启动日志
 
-首次登录后必须设置新的管理密码。正式部署前还应设置随机的 `SECRET_KEY`。
+请在首次启动日志中查找 `initial administrator created`，使用其中的一次性密码登录并立即设置新密码。从仍使用公开 `admin123` 的旧数据库升级时，服务也会自动轮换该密码，并在日志中记录新的 `public default administrator password automatically rotated` 条目。自动化部署可通过 `BABY_TRACKER_ADMIN_PASSWORD` 提供确定的初始化密码；该变量只在全新数据库初始化或轮换旧公开默认密码时生效。正式部署前还应设置随机的 `SECRET_KEY`。
 
 ## 功能
 
@@ -71,9 +71,10 @@ services:
 
 ```bash
 docker compose up -d
+docker logs baby_tracker 2>&1 | grep "initial administrator created"
 ```
 
-浏览器访问 `http://<服务器地址>:8964`。若直接使用源码构建镜像：
+浏览器访问 `http://<服务器地址>:8964`。容器内仍监听 `0.0.0.0:5000` 以便端口映射；宿主机源码运行默认只监听回环地址。若直接使用源码构建镜像：
 
 ```bash
 docker build -t baby-tracker .
@@ -94,7 +95,7 @@ make setup
 make start
 ```
 
-默认访问 `http://127.0.0.1:8964`。`make start` 会下载并校验 Go 模块，构建到 `.build/baby-tracker`，然后在后台启动服务。首次运行会自动创建 `data/baby.db`、默认管理员和会话密钥，因此本机测试不需要预先设置 `SECRET_KEY`。
+默认访问 `http://127.0.0.1:8964`，且 `make start` 默认只监听本机回环地址。需要让局域网设备访问时可显式使用 `make start LISTEN_ADDRESS=0.0.0.0:8964`。`make start` 会下载并校验 Go 模块，构建到 `.build/baby-tracker`，然后在后台启动服务。首次运行会自动创建 `data/baby.db`、管理员和会话密钥；管理员一次性密码记录在启动日志中，因此本机测试不需要预先设置 `SECRET_KEY`。
 
 常用管理命令：
 
@@ -121,7 +122,8 @@ make build
 | `BABY_TRACKER_DATA_DIR` | `./data` | SQLite 和运行时数据目录 |
 | `BABY_TRACKER_LEGACY_DATA_DIR` | 镜像内为 `/app/data` | 旧版 Docker 数据目录；仅在新目录没有可恢复数据时作为兼容路径 |
 | `BABY_TRACKER_WEB_DIR` | `.` | 包含 `templates/` 和 `static/` 的目录 |
-| `BABY_TRACKER_LISTEN_ADDRESS` | `0.0.0.0:5000` | HTTP 监听地址 |
+| `BABY_TRACKER_LISTEN_ADDRESS` | `127.0.0.1:5000` | HTTP 监听地址；Docker 镜像内覆盖为 `0.0.0.0:5000` |
+| `BABY_TRACKER_ADMIN_PASSWORD` | 随机生成 | 全新数据库初始化或轮换旧 `admin123` 时使用的管理员密码 |
 | `PORT` | 未设置 | `BABY_TRACKER_LISTEN_ADDRESS` 未设置时可用于平台部署 |
 | `BABY_TRACKER_BASE_PATH` | 空 | 反向代理子路径，例如 `/baby-tracker` |
 | `TZ` | 系统时区 | 记录时间和日期统计使用的时区 |
@@ -136,11 +138,11 @@ make build
 - 直接复制数据库前应先停止服务，并一并复制 WAL 文件
 - 备份文件包含用户密码哈希和业务数据，应妥善保管
 
-备份版本 3 包含所有婴儿、主题色及其带 `baby_id` 的业务数据。恢复旧版备份时，没有婴儿归属的数据会迁移到最早创建的婴儿，缺少主题色的婴儿使用默认绿色。管理页恢复时会先校验数据表、列名和行数据；任何插入错误都会回滚整次恢复，不会返回部分恢复成功。CSV 导出包含婴儿列并覆盖全部婴儿。
+备份版本 4 包含所有婴儿、主题色、用户会话版本及其带 `baby_id` 的业务数据。恢复旧版备份时，没有婴儿归属的数据会迁移到最早创建的婴儿，缺少主题色的婴儿使用默认绿色，缺少会话版本的用户会获得新的失效版本。管理页恢复时会先校验数据表、列名和行数据；任何插入错误都会回滚整次恢复，不会返回部分恢复成功。CSV 导出包含婴儿列并覆盖全部婴儿。
 
 ## API
 
-完整 REST、Home Assistant 和 MCP 传输端点契约见 [API 规范](docs/API.md)。除登录态探测 `GET /api/auth/me` 外，所有业务读取接口都要求鉴权。当前婴儿保存在签名会话中；HA 和 MCP 新增入口支持可选 `baby_id`，省略时使用最早创建的婴儿。
+完整 REST、Home Assistant 和 MCP 传输端点契约见 [API 规范](docs/API.md)。所有 `/api/*` 错误均返回统一 JSON；未知路由为 `404`，路径存在但方法不受支持为 `405`，超出请求体限制为 `413`，写请求 Content-Type 错误为 `415`。除登录态探测 `GET /api/auth/me` 外，所有业务读取接口都要求鉴权。当前婴儿保存在签名会话中；HA 和 MCP 新增入口支持可选 `baby_id`，省略时使用最早创建的婴儿。
 
 ## Home Assistant
 

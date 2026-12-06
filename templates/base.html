@@ -224,7 +224,7 @@
             const nickname = document.getElementById('nickname-input').value.trim();
             if (!nickname) return;
             try {
-                await api('/api/auth/nickname', { method: 'PUT', body: JSON.stringify({ nickname }) });
+                await api('/api/auth/nickname', { method: 'PATCH', body: JSON.stringify({ nickname }) });
                 showToast('昵称已更新');
                 closeNicknameModal();
                 setTimeout(() => location.reload(), 500);
