@@ -85,9 +85,8 @@ const SpaRouter = {
     },
 
     _cancelPageMotion() {
-        const content = document.getElementById('spa-content');
+        window.MotionFX?.cancelPageEnter?.();
         this._setPageMotionActive(false);
-        content?.getAnimations().forEach(animation => animation.cancel());
     },
 
     _setPageMotionActive(active) {
@@ -212,7 +211,7 @@ const SpaRouter = {
 
         if (!this._isNavigationCurrent(navigation)) return;
 
-        currentContent.getAnimations().forEach(animation => animation.cancel());
+        window.MotionFX?.cancelPageEnter?.();
         swapContent();
         initializePage();
 
@@ -221,9 +220,10 @@ const SpaRouter = {
         // Use one DOM-based entrance on every viewport and browser. Screenshot
         // transitions stretch variable-height pages differently in Firefox.
         this._setPageMotionActive(true);
-        motion.pageEnter(currentContent, direction).finally(() => {
+        const clearMotion = () => {
             if (this._isNavigationCurrent(navigation)) this._setPageMotionActive(false);
-        });
+        };
+        motion.pageEnter(currentContent, direction).then(clearMotion, clearMotion);
     },
 
     _loadScript(src) {

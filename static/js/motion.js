@@ -14,6 +14,8 @@
     ].join(',');
     let pressedElement = null;
     let pressedPointer = null;
+    let pageEnterSerial = 0;
+    let activePageEnter = null;
 
     function clearPressed() {
         if (pressedElement) pressedElement.classList.remove('is-pressing');
@@ -46,19 +48,58 @@
         return animation.finished.catch(() => {});
     }
 
+    function clearPageEnter(element) {
+        if (!element) return;
+        element.classList.remove('spa-page-entering');
+        element.style.removeProperty('--spa-page-enter-x');
+    }
+
     function pageEnter(element, direction) {
         if (!element) return Promise.resolve();
         if (reducedMotion.matches) {
             return Promise.resolve();
         }
+        const serial = ++pageEnterSerial;
         const enterX = direction === 'backward' ? -6 : 6;
-        return settle(animate(element, [
-            { opacity: 0.82, transform: `translate3d(${enterX}px, 0, 0)` },
-            { opacity: 1, transform: 'translate3d(0, 0, 0)' }
-        ], {
-            duration: 190,
-            easing: 'cubic-bezier(0.22, 1, 0.36, 1)'
-        }));
+
+        element.style.setProperty('--spa-page-enter-x', `${enterX}px`);
+        element.classList.remove('spa-page-entering');
+        // Force Safari to start a fresh CSS animation after replacing the page.
+        void element.offsetWidth;
+        element.classList.add('spa-page-entering');
+        activePageEnter = { element, serial };
+
+        return new Promise(resolve => {
+            let finished = false;
+            const finish = () => {
+                if (finished) return;
+                finished = true;
+                element.removeEventListener('animationend', onAnimationEnd);
+                element.removeEventListener('animationcancel', onAnimationEnd);
+                clearTimeout(timer);
+                if (pageEnterSerial === serial) {
+                    clearPageEnter(element);
+                    if (activePageEnter?.serial === serial) activePageEnter = null;
+                }
+                resolve();
+            };
+            const onAnimationEnd = event => {
+                if (event.target === element && event.animationName === 'spa-page-enter') {
+                    finish();
+                }
+            };
+            const timer = setTimeout(finish, 320);
+            element.addEventListener('animationend', onAnimationEnd);
+            element.addEventListener('animationcancel', onAnimationEnd);
+        });
+    }
+
+    function cancelPageEnter() {
+        pageEnterSerial += 1;
+        if (activePageEnter) {
+            clearPageEnter(activePageEnter.element);
+            activePageEnter = null;
+        }
     }
 
     function pageLeave(element, direction) {
@@ -110,6 +151,7 @@
     window.MotionFX = {
         pageEnter,
         pageLeave,
+        cancelPageEnter,
         reducedMotion
     };
 })();
