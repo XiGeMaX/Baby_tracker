@@ -5,7 +5,6 @@ const SpaRouter = {
     _transitioning: false,
     _pendingNavigation: null,
     _activeFetch: null,
-    _activeTransition: null,
     _navigationSerial: 0,
     _routeOrder: ['/', '/trends', '/vaccine', '/admin'],
 
@@ -61,7 +60,6 @@ const SpaRouter = {
         this._updateNavActive(path);
 
         this._activeFetch?.abort();
-        this._activeTransition?.skipTransition();
         this._cancelPageMotion();
         if (!this._transitioning) this._drainNavigationQueue();
     },
@@ -100,10 +98,6 @@ const SpaRouter = {
         const fromIndex = this._routeOrder.indexOf(fromPath);
         const toIndex = this._routeOrder.indexOf(toPath);
         return fromIndex >= 0 && toIndex >= 0 && toIndex < fromIndex ? 'backward' : 'forward';
-    },
-
-    _isCompactViewport() {
-        return window.matchMedia('(max-width: 767px)').matches;
     },
 
     async _loadPage(navigation) {
@@ -166,8 +160,8 @@ const SpaRouter = {
     },
 
     _prepareContent(newContent) {
-        // Prepare nodes and icons before the transition so its update callback
-        // only has to move ready-made DOM into place.
+        // Prepare nodes and icons before the page swap so navigation only has
+        // to move ready-made DOM into place.
         const staging = document.createElement('div');
         staging.hidden = true;
         staging.setAttribute('aria-hidden', 'true');
@@ -193,14 +187,10 @@ const SpaRouter = {
         return prepared;
     },
 
-    async _commitPage({ currentContent, preparedContent, doc, navigation, path, url, direction }) {
+    _commitPage({ currentContent, preparedContent, doc, navigation, path, url, direction }) {
         const motion = window.MotionFX;
-        const compactViewport = this._isCompactViewport();
-        let swapped = false;
         let initialized = false;
         const swapContent = () => {
-            if (swapped) return;
-            swapped = true;
             currentContent.replaceChildren(preparedContent);
             document.title = doc.title || 'Baby Tracker';
             this._updateNavActive(path);
@@ -220,49 +210,20 @@ const SpaRouter = {
             }
         };
 
-        if (typeof document.startViewTransition === 'function' && !compactViewport) {
-            document.documentElement.dataset.spaDirection = direction;
-            let transition = null;
-            try {
-                transition = document.startViewTransition(swapContent);
-                this._activeTransition = transition;
-                transition.updateCallbackDone.then(initializePage, initializePage);
-                transition.ready.catch(() => {});
-                await transition.finished;
-            } catch {
-                // Fall through to the lightweight transition path.
-            } finally {
-                if (this._activeTransition === transition) this._activeTransition = null;
-                delete document.documentElement.dataset.spaDirection;
-            }
-            if (transition) {
-                initializePage();
-                return;
-            }
-        }
+        if (!this._isNavigationCurrent(navigation)) return;
 
-        if (swapped) {
-            initializePage();
-            return;
-        }
-        this._setPageMotionActive(Boolean(motion));
-        if (motion && !compactViewport) {
-            currentContent.getAnimations().forEach(animation => animation.cancel());
-            await motion.pageLeave(currentContent, direction);
-        }
-        if (!this._isNavigationCurrent(navigation)) {
-            this._setPageMotionActive(false);
-            return;
-        }
-        swapContent();
         currentContent.getAnimations().forEach(animation => animation.cancel());
-        const enter = motion ? motion.pageEnter(currentContent, direction) : Promise.resolve();
+        swapContent();
         initializePage();
-        try {
-            await enter;
-        } finally {
-            this._setPageMotionActive(false);
-        }
+
+        if (!motion) return;
+
+        // Use one DOM-based entrance on every viewport and browser. Screenshot
+        // transitions stretch variable-height pages differently in Firefox.
+        this._setPageMotionActive(true);
+        motion.pageEnter(currentContent, direction).finally(() => {
+            if (this._isNavigationCurrent(navigation)) this._setPageMotionActive(false);
+        });
     },
 
     _loadScript(src) {
