@@ -257,6 +257,7 @@ body.app-modal-open #fab-overlay {
     -webkit-tap-highlight-color: transparent;
 }
 .fab-main {
+    pointer-events: auto;
     border-radius: var(--radius-card);
     transition:
         scale var(--motion-fast) var(--motion-out),
@@ -3163,6 +3164,10 @@ html[data-spa-direction="backward"] {
 }
 
 @supports (view-transition-name: spa-content) {
+    #fab-nav {
+        view-transition-name: fab-navigation;
+    }
+
     .motion-ready #spa-content {
         view-transition-name: spa-content;
     }
@@ -3173,8 +3178,15 @@ html[data-spa-direction="backward"] {
     }
 
     ::view-transition-group(root),
-    ::view-transition-group(spa-content) {
+    ::view-transition-group(spa-content),
+    ::view-transition-group(fab-navigation) {
         animation: none;
+    }
+
+    ::view-transition-old(fab-navigation),
+    ::view-transition-new(fab-navigation) {
+        animation: none;
+        mix-blend-mode: normal;
     }
 
     ::view-transition-image-pair(spa-content) {
@@ -3530,19 +3542,6 @@ input[type="time"].input-field::-webkit-date-and-time-value {
 @media (max-width: 767px) {
     main#spa-content {
         padding-bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
-    }
-
-    body:has(#trends-page) #fab-btn {
-        right: 12px;
-        bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
-        width: 48px;
-        height: 48px;
-        border-radius: var(--radius-card);
-    }
-
-    body:has(#trends-page) #fab-btn > svg {
-        width: 20px;
-        height: 20px;
     }
 }
 
