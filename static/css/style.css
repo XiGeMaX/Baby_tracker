@@ -307,6 +307,12 @@ body.app-modal-open #fab-overlay {
 #fab-menu.is-open .fab-item:nth-child(6) { transition-delay: 150ms; }
 #fab-menu.is-open .fab-item:nth-child(7) { transition-delay: 180ms; }
 
+#fab-nav.is-instant,
+#fab-nav.is-instant * {
+    animation: none !important;
+    transition: none !important;
+}
+
 /* ── Cards ───────────────────────────────────────────── */
 .card {
     background: var(--c-surface); border: 1px solid var(--c-border);
@@ -3153,6 +3159,11 @@ body.app-modal-open #fab-overlay {
 }
 
 /* ── Shared Motion ───────────────────────────────────── */
+.spa-page-motion {
+    overflow-x: hidden;
+    overflow-x: clip;
+}
+
 html[data-spa-direction="forward"] {
     --spa-page-enter-x: 12px;
     --spa-page-exit-x: -8px;
@@ -3164,10 +3175,6 @@ html[data-spa-direction="backward"] {
 }
 
 @supports (view-transition-name: spa-content) {
-    #fab-nav {
-        view-transition-name: fab-navigation;
-    }
-
     .motion-ready #spa-content {
         view-transition-name: spa-content;
     }
@@ -3178,15 +3185,8 @@ html[data-spa-direction="backward"] {
     }
 
     ::view-transition-group(root),
-    ::view-transition-group(spa-content),
-    ::view-transition-group(fab-navigation) {
+    ::view-transition-group(spa-content) {
         animation: none;
-    }
-
-    ::view-transition-old(fab-navigation),
-    ::view-transition-new(fab-navigation) {
-        animation: none;
-        mix-blend-mode: normal;
     }
 
     ::view-transition-image-pair(spa-content) {

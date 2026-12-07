@@ -88,13 +88,22 @@ const SpaRouter = {
 
     _cancelPageMotion() {
         const content = document.getElementById('spa-content');
+        this._setPageMotionActive(false);
         content?.getAnimations().forEach(animation => animation.cancel());
+    },
+
+    _setPageMotionActive(active) {
+        document.documentElement.classList.toggle('spa-page-motion', active);
     },
 
     _directionFor(fromPath, toPath) {
         const fromIndex = this._routeOrder.indexOf(fromPath);
         const toIndex = this._routeOrder.indexOf(toPath);
         return fromIndex >= 0 && toIndex >= 0 && toIndex < fromIndex ? 'backward' : 'forward';
+    },
+
+    _isCompactViewport() {
+        return window.matchMedia('(max-width: 767px)').matches;
     },
 
     async _loadPage(navigation) {
@@ -186,7 +195,9 @@ const SpaRouter = {
 
     async _commitPage({ currentContent, preparedContent, doc, navigation, path, url, direction }) {
         const motion = window.MotionFX;
+        const compactViewport = this._isCompactViewport();
         let swapped = false;
+        let initialized = false;
         const swapContent = () => {
             if (swapped) return;
             swapped = true;
@@ -199,7 +210,8 @@ const SpaRouter = {
         };
 
         const initializePage = () => {
-            if (path !== this._currentPage || !this._isNavigationCurrent(navigation)) return;
+            if (initialized || path !== this._currentPage || !this._isNavigationCurrent(navigation)) return;
+            initialized = true;
             const initFn = this._pageInitMap[path];
             if (initFn && typeof window[initFn] === 'function') {
                 Promise.resolve(window[initFn]()).catch(err => {
@@ -208,12 +220,13 @@ const SpaRouter = {
             }
         };
 
-        if (typeof document.startViewTransition === 'function') {
+        if (typeof document.startViewTransition === 'function' && !compactViewport) {
             document.documentElement.dataset.spaDirection = direction;
             let transition = null;
             try {
                 transition = document.startViewTransition(swapContent);
                 this._activeTransition = transition;
+                transition.updateCallbackDone.then(initializePage, initializePage);
                 transition.ready.catch(() => {});
                 await transition.finished;
             } catch {
@@ -232,16 +245,24 @@ const SpaRouter = {
             initializePage();
             return;
         }
-        if (motion) {
+        this._setPageMotionActive(Boolean(motion));
+        if (motion && !compactViewport) {
             currentContent.getAnimations().forEach(animation => animation.cancel());
             await motion.pageLeave(currentContent, direction);
         }
-        if (!this._isNavigationCurrent(navigation)) return;
+        if (!this._isNavigationCurrent(navigation)) {
+            this._setPageMotionActive(false);
+            return;
+        }
         swapContent();
         currentContent.getAnimations().forEach(animation => animation.cancel());
         const enter = motion ? motion.pageEnter(currentContent, direction) : Promise.resolve();
-        await enter;
         initializePage();
+        try {
+            await enter;
+        } finally {
+            this._setPageMotionActive(false);
+        }
     },
 
     _loadScript(src) {
