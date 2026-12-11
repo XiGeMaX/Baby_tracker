@@ -31,7 +31,7 @@ function initTrends() {
     destroyTrendCharts();
     setDefaultDates();
     growthMode = readGrowthMode();
-    updateModeUI();
+    updateModeUI(false);
     updateRangeDisplay();
     updateGrowthDaysDisplay();
     updateHourDayDisplay();
@@ -74,15 +74,23 @@ function switchTrendMode(mode) {
     if (!['day', 'month', 'hour'].includes(mode) || mode === trendsMode) return;
     closeTrendPopover();
     trendsMode = mode;
-    updateModeUI();
+    updateModeUI(true);
     updateRangeDisplay();
     loadTrends();
 }
 
-function updateModeUI() {
+function updateModeUI(animate = true) {
     const modeIndex = { day: 0, month: 1, hour: 2 }[trendsMode] || 0;
     const modeSegment = document.getElementById('trend-mode-segment');
-    if (modeSegment) modeSegment.style.setProperty('--segment-index', modeIndex);
+    const shouldAnimate = animate && !window.MotionFX?.reducedMotion.matches;
+    if (modeSegment) {
+        if (!shouldAnimate) modeSegment.classList.add('is-positioning');
+        modeSegment.style.setProperty('--segment-index', modeIndex);
+        if (!shouldAnimate) {
+            void modeSegment.offsetWidth;
+            modeSegment.classList.remove('is-positioning');
+        }
+    }
 
     document.querySelectorAll('[data-mode]').forEach(button => {
         const active = button.dataset.mode === trendsMode;

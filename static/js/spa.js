@@ -6,6 +6,7 @@ const SpaRouter = {
     _pendingNavigation: null,
     _activeFetch: null,
     _navigationSerial: 0,
+    _navIndicatorBound: false,
     _routeOrder: ['/', '/trends', '/vaccine', '/admin'],
 
     _pageInitMap: {
@@ -31,6 +32,8 @@ const SpaRouter = {
         });
         window.addEventListener('popstate', () => this._onPopState());
         document.addEventListener('click', e => this._onClick(e));
+        this._bindNavIndicator();
+        requestAnimationFrame(() => this._positionNavIndicator(false));
     },
 
     navigate(url) {
@@ -57,7 +60,7 @@ const SpaRouter = {
             path,
             url,
         };
-        this._updateNavActive(path);
+        this._updateNavActive(path, true);
 
         this._activeFetch?.abort();
         this._cancelPageMotion();
@@ -236,7 +239,24 @@ const SpaRouter = {
         });
     },
 
-    _updateNavActive(path) {
+    _bindNavIndicator() {
+        if (this._navIndicatorBound) return;
+        this._navIndicatorBound = true;
+        window.addEventListener('resize', () => this._positionNavIndicator(false), { passive: true });
+        document.fonts?.ready.then(() => this._positionNavIndicator(false));
+    },
+
+    _positionNavIndicator(animate = false) {
+        const nav = document.getElementById('desktop-nav');
+        const indicator = document.getElementById('desktop-nav-indicator');
+        const active = nav?.querySelector('.nav-item.active');
+        if (!nav || !indicator) return;
+
+        positionSliderIndicator({ indicator, container: nav, active, animate });
+    },
+
+    _updateNavActive(path, animate = false) {
+        let changed = false;
         document.querySelectorAll('.nav-item, .fab-item').forEach(el => {
             const href = el.getAttribute('href');
             if (!href) return;
@@ -247,10 +267,14 @@ const SpaRouter = {
                 return;
             }
             const active = linkPath === path;
-            el.classList.toggle('active', active);
+            if (el.classList.contains('active') !== active) {
+                el.classList.toggle('active', active);
+                changed = true;
+            }
             if (active) el.setAttribute('aria-current', 'page');
             else el.removeAttribute('aria-current');
         });
+        if (changed) this._positionNavIndicator(animate);
     },
 
     _onClick(e) {

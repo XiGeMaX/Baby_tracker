@@ -58,6 +58,11 @@
     --motion-fast: 120ms;
     --motion-standard: 180ms;
     --motion-slow: 240ms;
+    --slider-duration: 220ms;
+    --slider-ease: var(--motion-out);
+    --slider-shadow: 0 3px 12px color-mix(in srgb, var(--c-shadow) 45%, transparent);
+    --slider-fill-soft: color-mix(in srgb, var(--c-accent) 10%, transparent);
+    --slider-fill-soft-strong: color-mix(in srgb, var(--c-accent) 15%, transparent);
 }
 
 [data-theme="light"] {
@@ -194,16 +199,34 @@ body.app-modal-open #fab-overlay {
 }
 
 /* ── Navigation ──────────────────────────────────────── */
+#desktop-nav {
+    isolation: isolate;
+}
+.desktop-nav-indicator {
+    position: absolute;
+    z-index: 0;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    border-radius: var(--radius-control);
+    background: var(--slider-fill-soft);
+    box-shadow: var(--slider-shadow);
+    pointer-events: none;
+    transition: transform var(--slider-duration) var(--slider-ease);
+}
 .nav-item {
     width: 48px; height: 48px; border-radius: var(--radius-control);
     display: flex; align-items: center; justify-content: center;
+    position: relative;
+    z-index: 1;
     color: var(--c-text-muted);
     transition: scale var(--motion-fast) var(--motion-out),
                 color 160ms ease,
                 background-color 160ms ease;
 }
-.nav-item:hover { color: var(--c-text-primary); background: var(--c-hover-overlay); }
-.nav-item.active { color: var(--c-accent); background: color-mix(in srgb, var(--c-accent) 10%, transparent); }
+.nav-item:not(.active):hover { color: var(--c-text-primary); background: var(--c-hover-overlay); }
+.nav-item.active { color: var(--c-accent); background: transparent; }
 
 .mobile-nav-item {
     display: flex; flex-direction: column; align-items: center;
@@ -1382,6 +1405,8 @@ body.app-modal-open #fab-overlay {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     width: 100%;
+    max-width: 28rem;
+    margin-inline: auto;
     gap: 4px;
     padding: 6px;
     overflow: hidden;
@@ -1397,12 +1422,9 @@ body.app-modal-open #fab-overlay {
     height: 0;
     border-radius: var(--radius-control);
     background: var(--c-accent);
-    box-shadow: 0 3px 12px color-mix(in srgb, var(--c-shadow) 45%, transparent);
+    box-shadow: var(--slider-shadow);
     pointer-events: none;
-    transition:
-        transform var(--motion-standard) var(--motion-out),
-        width var(--motion-standard) var(--motion-out),
-        height var(--motion-standard) var(--motion-out);
+    transition: transform var(--slider-duration) var(--slider-ease);
 }
 
 .tab-btn {
@@ -1459,6 +1481,7 @@ body.app-modal-open #fab-overlay {
     font-size: var(--text-label);
     line-height: 1.4;
     white-space: nowrap;
+    transition: background-color 160ms ease, scale var(--motion-fast) var(--motion-out);
 }
 
 .growth-tab:not(.active):hover {
@@ -1786,17 +1809,36 @@ body.app-modal-open #fab-overlay {
     text-align: center; width: 100%;
 }
 .filter-pill:hover { color: var(--c-text-secondary); }
-.filter-pill.active { background: color-mix(in srgb, var(--c-accent) 15%, transparent); color: var(--c-accent); }
+.filter-pill.active { background: transparent; color: var(--c-accent); }
 
 .card.schedule-filter-grid {
+    position: relative;
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     grid-template-rows: repeat(2, minmax(var(--control-height-sm), auto));
     gap: 2px;
     padding: var(--space-1);
+    overflow: hidden;
+    isolation: isolate;
+}
+
+.schedule-filter-indicator {
+    position: absolute;
+    z-index: 0;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    border-radius: var(--radius-xs);
+    background: var(--slider-fill-soft-strong);
+    box-shadow: var(--slider-shadow);
+    pointer-events: none;
+    transition: transform var(--slider-duration) var(--slider-ease);
 }
 
 .schedule-filter-grid .filter-pill {
+    position: relative;
+    z-index: 1;
     min-width: 0;
     padding-inline: var(--space-1);
 }
@@ -1953,10 +1995,14 @@ body.app-modal-open #fab-overlay {
     width: calc((100% - 6px) / var(--segment-count));
     border-radius: var(--radius-xs);
     background: var(--c-accent);
-    box-shadow: 0 4px 14px color-mix(in srgb, var(--c-shadow) 55%, transparent);
+    box-shadow: var(--slider-shadow);
     transform: translate3d(calc(var(--segment-index) * 100%), 0, 0);
-    transition: transform 280ms var(--motion-out);
+    transition: transform var(--slider-duration) var(--slider-ease);
     will-change: transform;
+}
+
+.trend-segment.is-positioning::before {
+    transition: none;
 }
 
 .trend-segment-button {
@@ -3293,8 +3339,10 @@ body.app-modal-open #fab-overlay {
 
 /* ── Calendar ────────────────────────────────────────── */
 .cal-wrap {
+    position: relative;
     max-width: 400px;
     margin: 0 auto;
+    isolation: isolate;
 }
 .cal-header {
     display: grid; grid-template-columns: repeat(7, 1fr);
@@ -3304,8 +3352,25 @@ body.app-modal-open #fab-overlay {
     font-size: var(--text-label); padding: 4px 0; color: var(--c-text-muted);
 }
 .cal-grid {
+    position: relative;
     display: grid; grid-template-columns: repeat(7, 1fr);
     gap: 2px;
+}
+.calendar-day-indicator {
+    position: absolute;
+    z-index: 0;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    border-radius: var(--radius-control);
+    background: var(--slider-fill-soft-strong);
+    box-shadow: var(--slider-shadow);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+        transform var(--slider-duration) var(--slider-ease),
+        opacity var(--slider-duration) var(--slider-ease);
 }
 .cal-day {
     aspect-ratio: 1; border-radius: var(--radius-control);
@@ -3316,12 +3381,13 @@ body.app-modal-open #fab-overlay {
         background-color var(--motion-standard) ease,
         border-color var(--motion-standard) ease,
         scale var(--motion-fast) var(--motion-out);
-    color: var(--c-text-primary); position: relative;
+    color: var(--c-text-primary); position: relative; z-index: 1;
     min-width: 0;
 }
 .cal-day:hover { background: var(--c-hover-overlay); }
 .cal-day.today { color: var(--c-accent); font-weight: 600; }
-.cal-day.selected { background: color-mix(in srgb, var(--c-accent) 15%, transparent); color: var(--c-accent); }
+.cal-day.selected { background: transparent; color: var(--c-accent); }
+.cal-day.selected:hover { background: transparent; }
 .cal-day.other-month { color: color-mix(in srgb, var(--c-text-muted) 40%, transparent); }
 .cal-dots {
     display: flex; align-items: center; justify-content: center;
@@ -3342,6 +3408,7 @@ body.app-modal-open #fab-overlay {
 }
 @media (max-width: 360px) {
     .cal-day { border-radius: var(--radius-xs); }
+    .calendar-day-indicator { border-radius: var(--radius-xs); }
     .cal-dots span { width: 3px; height: 3px; }
     .cal-dots { gap: 1px; }
 }
@@ -3351,11 +3418,13 @@ body.app-modal-open #fab-overlay {
     .cal-day {
         aspect-ratio: auto; height: 36px; border-radius: var(--radius-xs); font-size: var(--text-label);
     }
+    .calendar-day-indicator { border-radius: var(--radius-xs); }
     .cal-header span { font-size: var(--text-meta); }
     .cal-dots span { width: 4px; height: 4px; }
 }
 @media (min-width: 1024px) {
     .cal-day { height: 34px; font-size: var(--text-label); border-radius: var(--radius-xs); }
+    .calendar-day-indicator { border-radius: var(--radius-xs); }
     .cal-header span { font-size: var(--text-meta); }
 }
 
@@ -3823,12 +3892,24 @@ textarea.input-field {
     background: var(--c-surface);
 }
 
-.growth-tab-indicator {
+.growth-tab-indicator,
+.schedule-filter-indicator {
     border-radius: var(--radius-xs);
 }
 
 .filter-pill {
     padding: 0 var(--space-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .desktop-nav-indicator,
+    .growth-tab-indicator,
+    .schedule-filter-indicator,
+    .calendar-day-indicator,
+    .trend-segment::before,
+    .baby-switcher-indicator {
+        transition: none;
+    }
 }
 
 .focus-ring:focus-visible {
@@ -5194,13 +5275,13 @@ input[type="time"].input-field::-webkit-calendar-picker-indicator {
     height: 0;
     border-radius: var(--radius-xs);
     background: var(--c-accent);
-    box-shadow: 0 3px 10px color-mix(in srgb, var(--c-shadow) 42%, transparent);
+    box-shadow: var(--slider-shadow);
     pointer-events: none;
     transition:
-        transform var(--motion-standard) var(--motion-out),
-        width var(--motion-standard) var(--motion-out),
-        height var(--motion-standard) var(--motion-out),
-        opacity var(--motion-fast) ease;
+        transform var(--slider-duration) var(--slider-ease),
+        width var(--slider-duration) var(--slider-ease),
+        height var(--slider-duration) var(--slider-ease),
+        opacity var(--slider-duration) var(--slider-ease);
 }
 
 .baby-switcher-option {

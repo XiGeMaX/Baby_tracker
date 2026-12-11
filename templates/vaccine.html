@@ -18,7 +18,7 @@
     </header>
 
     <!-- Tab 切换 -->
-    <div id="growth-tabs" class="growth-tabs card max-w-md mx-auto" role="tablist" aria-label="成长分类">
+    <div id="growth-tabs" class="growth-tabs card" role="tablist" aria-label="成长分类">
         <span id="growth-tab-indicator" class="growth-tab-indicator" aria-hidden="true"></span>
         <button id="growth-tab-schedule" type="button" role="tab" data-tab-btn="schedule" aria-selected="true" aria-controls="tab-schedule" tabindex="0" onclick="switchTab('schedule')" class="tab-pill active growth-tab">全部日程</button>
         <button id="growth-tab-vaccine" type="button" role="tab" data-tab-btn="vaccine" aria-selected="false" aria-controls="tab-vaccine" tabindex="-1" onclick="switchTab('vaccine')" class="tab-pill growth-tab">疫苗规划</button>
@@ -47,6 +47,7 @@
                     <div class="cal-header mb-1">
                         <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
                     </div>
+                    <span id="calendar-day-indicator" class="calendar-day-indicator" aria-hidden="true"></span>
                     <div class="cal-grid" id="cal-grid"></div>
                 </div>
                 <!-- 图例 -->
@@ -63,6 +64,7 @@
 
         <!-- 筛选 -->
         <div class="card schedule-filter-grid" aria-label="日程分类">
+            <span id="schedule-filter-indicator" class="schedule-filter-indicator" aria-hidden="true"></span>
             <button class="filter-pill active" data-filter="all" onclick="filterRecords('all', this)">全部</button>
             <button class="filter-pill" data-filter="feed" onclick="filterRecords('feed', this)">喂养</button>
             <button class="filter-pill" data-filter="excrete" onclick="filterRecords('excrete', this)">排泄</button>

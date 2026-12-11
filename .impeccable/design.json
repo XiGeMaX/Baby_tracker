@@ -1,0 +1,216 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-11T10:49:05+08:00",
+  "title": "Design System: Baby Tracker",
+  "extensions": {
+    "colorMeta": {
+      "accent-dark": {
+        "role": "primary",
+        "displayName": "Care Mint",
+        "canonical": "#00e5a0",
+        "tonalRamp": ["#00352a", "#00513f", "#006f55", "#00906d", "#00b888", "#00e5a0", "#6df4c6", "#d2fff0"]
+      },
+      "accent-light": {
+        "role": "primary",
+        "displayName": "Deep Care Green",
+        "canonical": "#047857",
+        "tonalRamp": ["#002019", "#00382b", "#04513e", "#056a51", "#047857", "#22a47c", "#74d7b4", "#d8f7ea"]
+      },
+      "base-dark": {
+        "role": "neutral",
+        "displayName": "Night Base",
+        "canonical": "#0a0f1a",
+        "tonalRamp": ["#080c14", "#0a0f1a", "#111827", "#1e293b", "#334155", "#64748b", "#cbd5e1", "#f8fafc"]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Raised Night Surface",
+        "canonical": "#111827",
+        "tonalRamp": ["#080c14", "#0a0f1a", "#111827", "#1e293b", "#334155", "#64748b", "#cbd5e1", "#f8fafc"]
+      },
+      "base-light": {
+        "role": "neutral",
+        "displayName": "Cool Daylight",
+        "canonical": "#f1f5f9",
+        "tonalRamp": ["#0f172a", "#334155", "#64748b", "#94a3b8", "#cbd5e1", "#e2e8f0", "#f1f5f9", "#ffffff"]
+      }
+    },
+    "typographyMeta": {
+      "page-title": {
+        "displayName": "Page Title",
+        "purpose": "Page identity and primary headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Primary reading and form text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Controls and compact metadata labels."
+      },
+      "numeric": {
+        "displayName": "Numeric",
+        "purpose": "Dates, durations, quantities, and identifiers."
+      }
+    },
+    "shadows": [
+      {
+        "name": "floating-surface",
+        "value": "0 16px 44px color-mix(in srgb, rgba(0,0,0,0.3) 82%, transparent)",
+        "purpose": "Menus, dialogs, and the floating navigation."
+      },
+      {
+        "name": "slider-lift",
+        "value": "0 3px 12px color-mix(in srgb, rgba(0,0,0,0.3) 45%, transparent)",
+        "purpose": "Moving selected-state indicators only."
+      }
+    ],
+    "motion": [
+      {
+        "name": "slider-move",
+        "value": "220ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Canonical transform motion for tabs, side navigation, filters, and calendar selection."
+      },
+      {
+        "name": "control-state",
+        "value": "180ms ease",
+        "purpose": "Color, border, shadow, and background state transitions."
+      },
+      {
+        "name": "press-feedback",
+        "value": "120ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Scale feedback on pressed controls."
+      },
+      {
+        "name": "page-enter",
+        "value": "240ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "SPA page continuity without layout compression."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "desktop-navigation",
+        "value": "768px"
+      },
+      {
+        "name": "compact-calendar",
+        "value": "1024px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action with the care accent and compact control height.",
+      "html": "<button class=\"ds-btn-primary\">保存</button>",
+      "css": ".ds-btn-primary { min-height: 40px; padding: 0 16px; border: 0; border-radius: 8px; background: var(--c-accent, #00e5a0); color: var(--c-accent-foreground, #0a0f1a); font: 600 12px/1.4 system-ui, sans-serif; transition: background-color 180ms ease, box-shadow 180ms ease, scale 120ms cubic-bezier(0.22,1,0.36,1); } .ds-btn-primary:hover { background: var(--c-accent-dim, #00b37e); } .ds-btn-primary:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-accent, #00e5a0) 78%, white); outline-offset: 2px; } .ds-btn-primary:active { scale: 0.97; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Low-emphasis bordered action.",
+      "html": "<button class=\"ds-btn-secondary\">取消</button>",
+      "css": ".ds-btn-secondary { min-height: 40px; padding: 0 16px; border: 1px solid var(--c-border, #1e293b); border-radius: 8px; background: transparent; color: var(--c-text-secondary, #94a3b8); font: 600 12px/1.4 system-ui, sans-serif; transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease, scale 120ms cubic-bezier(0.22,1,0.36,1); } .ds-btn-secondary:hover { background: var(--c-hover-overlay, rgba(255,255,255,0.05)); color: var(--c-text-primary, #f1f5f9); } .ds-btn-secondary:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-accent, #00e5a0) 78%, white); outline-offset: 2px; }"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Standard bordered field with an accent focus ring.",
+      "html": "<input class=\"ds-input\" placeholder=\"输入内容\">",
+      "css": ".ds-input { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--c-border, #1e293b); border-radius: 8px; background: var(--c-input-bg, #0a0f1a); color: var(--c-text-primary, #f1f5f9); font: 400 14px/1.4 system-ui, sans-serif; transition: border-color 180ms ease, box-shadow 180ms ease; } .ds-input::placeholder { color: var(--c-text-muted, #7b8ba1); } .ds-input:focus-visible { border-color: color-mix(in srgb, var(--c-accent, #00e5a0) 62%, var(--c-border, #1e293b)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-accent, #00e5a0) 14%, transparent); outline: 0; }"
+    },
+    {
+      "name": "Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Border-led raised surface for grouped operational content.",
+      "html": "<section class=\"ds-card\"><strong>今日记录</strong><p>暂无记录</p></section>",
+      "css": ".ds-card { padding: 20px; border: 1px solid var(--c-border, #1e293b); border-radius: 12px; background: var(--c-surface, #111827); color: var(--c-text-primary, #f1f5f9); } .ds-card strong { display: block; margin-bottom: 8px; font-size: 16px; line-height: 1.25; } .ds-card p { margin: 0; color: var(--c-text-muted, #7b8ba1); font-size: 14px; line-height: 1.5; }"
+    },
+    {
+      "name": "Desktop Navigation",
+      "kind": "nav",
+      "refersTo": "navigation-item",
+      "description": "Fixed icon rail with one soft-accent moving selection indicator.",
+      "html": "<nav class=\"ds-nav\"><span class=\"ds-nav-indicator\"></span><a class=\"active\" href=\"#\">◉</a><a href=\"#\">◌</a><a href=\"#\">◇</a></nav>",
+      "css": ".ds-nav { position: relative; display: flex; flex-direction: column; gap: 8px; width: 80px; padding: 24px 16px; border-right: 1px solid var(--c-border, #1e293b); background: var(--c-surface, #111827); isolation: isolate; } .ds-nav-indicator { position: absolute; z-index: 0; left: 16px; top: 24px; width: 48px; height: 48px; border-radius: 8px; background: color-mix(in srgb, var(--c-accent, #00e5a0) 10%, transparent); box-shadow: 0 3px 12px color-mix(in srgb, rgba(0,0,0,0.3) 45%, transparent); pointer-events: none; transition: transform 220ms cubic-bezier(0.22,1,0.36,1); } .ds-nav a { position: relative; z-index: 1; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 8px; color: var(--c-text-muted, #7b8ba1); text-decoration: none; } .ds-nav a.active { color: var(--c-accent, #00e5a0); background: transparent; } .ds-nav a:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-accent, #00e5a0) 78%, white); outline-offset: 2px; }"
+    },
+    {
+      "name": "Sliding Filter Chip",
+      "kind": "chip",
+      "refersTo": "filter-chip",
+      "description": "Filter group with a single moving soft-accent selection tile.",
+      "html": "<div class=\"ds-filter\"><span class=\"ds-filter-indicator\"></span><button class=\"active\">全部</button><button>喂养</button><button>疫苗</button></div>",
+      "css": ".ds-filter { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; width: 320px; padding: 4px; border: 1px solid var(--c-border, #1e293b); border-radius: 12px; background: var(--c-surface, #111827); isolation: isolate; } .ds-filter-indicator { position: absolute; z-index: 0; left: 4px; top: 4px; width: calc((100% - 12px) / 3); height: 32px; border-radius: 6px; background: color-mix(in srgb, var(--c-accent, #00e5a0) 15%, transparent); box-shadow: 0 3px 12px color-mix(in srgb, rgba(0,0,0,0.3) 45%, transparent); pointer-events: none; transition: transform 220ms cubic-bezier(0.22,1,0.36,1); } .ds-filter button { position: relative; z-index: 1; height: 32px; border: 0; border-radius: 6px; background: transparent; color: var(--c-text-muted, #7b8ba1); font: 500 12px/1.4 system-ui, sans-serif; } .ds-filter button.active { color: var(--c-accent, #00e5a0); }"
+    },
+    {
+      "name": "Calendar Day Selection",
+      "kind": "custom",
+      "refersTo": "calendar-day",
+      "description": "Compact date control with a moving soft-accent selection tile.",
+      "html": "<div class=\"ds-calendar\"><span class=\"ds-calendar-indicator\"></span><button>10</button><button class=\"active\">11</button><button>12</button></div>",
+      "css": ".ds-calendar { position: relative; display: grid; grid-template-columns: repeat(3, 44px); gap: 2px; padding: 2px; isolation: isolate; } .ds-calendar-indicator { position: absolute; z-index: 0; left: 48px; top: 2px; width: 44px; height: 44px; border-radius: 8px; background: color-mix(in srgb, var(--c-accent, #00e5a0) 15%, transparent); box-shadow: 0 3px 12px color-mix(in srgb, rgba(0,0,0,0.3) 45%, transparent); pointer-events: none; transition: transform 220ms cubic-bezier(0.22,1,0.36,1); } .ds-calendar button { position: relative; z-index: 1; width: 44px; height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--c-text-primary, #f1f5f9); font: 400 12px/1.4 system-ui, sans-serif; } .ds-calendar button.active { color: var(--c-accent, #00e5a0); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Quiet Care Console",
+    "overview": "Baby Tracker is a compact family care ledger. The interface should make the next useful action and the latest trustworthy state obvious without turning everyday logging into a clinical form or a decorative dashboard. Density is welcome; noise is not. The system is dark-first with an intentional light counterpart. Surfaces, borders, and one accent carry hierarchy. Motion exists to explain selection and page continuity, not to decorate otherwise static content.",
+    "keyCharacteristics": [
+      "Quiet, scan-friendly information density.",
+      "A single accent that communicates state and action.",
+      "Soft, rounded controls with restrained depth.",
+      "Short, interruptible motion from an already-visible default state.",
+      "Equal treatment of pointer, keyboard, mobile, and reduced-motion paths."
+    ],
+    "rules": [
+      {
+        "name": "The One Accent Rule",
+        "body": "Accent color marks action, selection, or status. It is not a background wash for unrelated page sections.",
+        "section": "colors"
+      },
+      {
+        "name": "The Theme Parity Rule",
+        "body": "Every accent treatment must remain legible in both dark and light themes; changing a theme must not change the meaning or hierarchy of a component.",
+        "section": "colors"
+      },
+      {
+        "name": "The Flat-at-Rest Rule",
+        "body": "Ordinary cards do not gain decorative shadow at rest. If a surface can be separated with tone and border, do that first.",
+        "section": "elevation"
+      },
+      {
+        "name": "The One Moving Selection Rule",
+        "body": "Each control group has exactly one selection indicator. Do not animate a collection of separately lit item backgrounds.",
+        "section": "components"
+      },
+      {
+        "name": "The Motion Tells the Truth Rule",
+        "body": "If state changes, position and color update together. Never animate a highlight toward an item that is not yet selected or leave an old highlight behind.",
+        "section": "components"
+      },
+      {
+        "name": "The No Decorative Trail Rule",
+        "body": "Sliding indicators have no blur trail, bounce, elastic overshoot, rotation, or staggered echoes.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "Do use the shared slider duration, easing, shadow, and soft-fill tokens for every selected-state indicator.",
+      "Do initialize indicators instantly and move them smoothly only after a real user or route change.",
+      "Do preserve the existing component's fill hierarchy and text contrast while sharing the same motion grammar.",
+      "Do provide a prefers-reduced-motion: reduce path that removes spatial movement.",
+      "Do keep active controls transparent when a separate indicator supplies the selected background."
+    ],
+    "donts": [
+      "Don't animate layout-driving properties such as left, top, width, height, padding, or margins for routine slider movement.",
+      "Don't use different durations or easing curves for the sidebar, filters, tabs, and calendar.",
+      "Don't place the indicator above the control or allow it to intercept clicks.",
+      "Don't animate the indicator on initial page load or resize.",
+      "Don't add hover backgrounds to an active item that already has a moving indicator."
+    ]
+  }
+}

@@ -21,6 +21,7 @@ function initVaccine() {
     vaccineData = null;
     healthData = null;
     _currentTab = 'schedule';
+    currentFilter = 'all';
     _healthLoaded = false;
     _countdownLoaded = false;
     _countdownDataLoaded = false;
@@ -59,6 +60,10 @@ function switchTab(tab, options = {}) {
     } else {
         animateGrowthTabPanels(previousTab, tab);
     }
+    if (tab === 'schedule') {
+        positionCalendarDayIndicator(false);
+        positionScheduleFilterIndicator(false);
+    }
     _growthTabsReady = true;
 
     // 各页签按需加载并渲染；隐藏页签不提前创建长列表，避免切页时集中布局。
@@ -96,23 +101,28 @@ function positionGrowthTabIndicator(animate = false) {
     const tabs = document.getElementById('growth-tabs');
     const indicator = document.getElementById('growth-tab-indicator');
     const active = tabs?.querySelector('[data-tab-btn].active');
-    if (!tabs || !indicator || !active) return;
+    if (!tabs || !indicator) return;
 
-    const tabsRect = tabs.getBoundingClientRect();
-    const activeRect = active.getBoundingClientRect();
-    const x = activeRect.left - tabsRect.left - tabs.clientLeft;
-    const y = activeRect.top - tabsRect.top - tabs.clientTop;
-    const reduced = window.MotionFX?.reducedMotion.matches;
+    positionSliderIndicator({ indicator, container: tabs, active, animate });
+}
 
-    if (!animate || reduced) indicator.style.transition = 'none';
-    indicator.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-    indicator.style.width = `${activeRect.width}px`;
-    indicator.style.height = `${activeRect.height}px`;
+function positionScheduleFilterIndicator(animate = false) {
+    const filters = document.querySelector('.schedule-filter-grid');
+    const indicator = document.getElementById('schedule-filter-indicator');
+    const active = filters?.querySelector('[data-filter].active');
+    if (!filters || !indicator) return;
 
-    if (!animate || reduced) {
-        void indicator.offsetWidth;
-        indicator.style.transition = '';
-    }
+    positionSliderIndicator({ indicator, container: filters, active, animate });
+}
+
+function positionCalendarDayIndicator(animate = false) {
+    const wrap = document.querySelector('.cal-wrap');
+    const grid = document.getElementById('cal-grid');
+    const indicator = document.getElementById('calendar-day-indicator');
+    const active = grid?.querySelector('.cal-day.selected');
+    if (!wrap || !grid || !indicator) return;
+
+    positionSliderIndicator({ indicator, container: wrap, active, animate });
 }
 
 function cancelGrowthTabAnimations() {
@@ -251,9 +261,17 @@ function bindGrowthTabNavigation() {
 
     if (!window.__growthTabResizeBound) {
         window.__growthTabResizeBound = true;
-        window.addEventListener('resize', () => positionGrowthTabIndicator(false), { passive: true });
+        window.addEventListener('resize', () => {
+            positionGrowthTabIndicator(false);
+            positionScheduleFilterIndicator(false);
+            positionCalendarDayIndicator(false);
+        }, { passive: true });
     }
-    document.fonts?.ready.then(() => positionGrowthTabIndicator(false));
+    document.fonts?.ready.then(() => {
+        positionGrowthTabIndicator(false);
+        positionScheduleFilterIndicator(false);
+        positionCalendarDayIndicator(false);
+    });
 }
 
 async function loadVaccine({ paint = true } = {}) {
@@ -1280,7 +1298,7 @@ function renderCalendar() {
         }
 
         html += `
-            <div class="${cls}" onclick="selectDate('${dateStr}')" role="button" tabindex="0"
+            <div class="${cls}" data-date="${dateStr}" onclick="selectDate('${dateStr}')" role="button" tabindex="0"
                 aria-label="${calYear}年${calMonth + 1}月${d}日${fullLunar ? `，农历${esc(fullLunar)}` : ''}"
                 onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();selectDate('${dateStr}')}">
                 <span class="cal-day-copy">
@@ -1291,14 +1309,19 @@ function renderCalendar() {
             </div>`;
     }
     grid.innerHTML = html;
+    positionCalendarDayIndicator(false);
 }
 
 function selectDate(dateStr) {
+    const previousDate = selectedDate;
     selectedDate = dateStr;
     const dp = document.getElementById('schedule-date-picker');
     if (dp) dp.value = dateStr;
     updateDateDisplay(dateStr);
-    renderCalendar();
+    const grid = document.getElementById('cal-grid');
+    grid?.querySelectorAll('.cal-day.selected').forEach(day => day.classList.remove('selected'));
+    grid?.querySelector(`.cal-day[data-date="${dateStr}"]`)?.classList.add('selected');
+    positionCalendarDayIndicator(previousDate !== dateStr);
     updateDateDiffLabel(dateStr);
     loadRecords(dateStr);
 }
@@ -1376,9 +1399,12 @@ async function loadRecords(dateStr) {
 }
 
 function filterRecords(type, btn) {
+    const animate = currentFilter !== type;
     currentFilter = type;
-    document.querySelectorAll('[data-filter]').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
+    document.querySelectorAll('[data-filter]').forEach(b => {
+        b.classList.toggle('active', b.dataset.filter === type);
+    });
+    positionScheduleFilterIndicator(animate);
     if (selectedDate) loadRecords(selectedDate);
 }
 

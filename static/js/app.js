@@ -22,6 +22,40 @@ function appUrl(path) {
     return `${base}${normalized}`;
 }
 
+// -- Sliding Indicator Positioning ------------------------
+function positionSliderIndicator({ indicator, container, active, animate = false }) {
+    if (!indicator || !container) return;
+
+    const reduced = Boolean(window.MotionFX?.reducedMotion.matches);
+
+    if (!active || !active.isConnected) {
+        indicator.style.transition = 'none';
+        indicator.style.width = '0';
+        indicator.style.height = '0';
+        indicator.style.opacity = '0';
+        void indicator.offsetWidth;
+        indicator.style.removeProperty('transition');
+        return;
+    }
+
+    const containerRect = container.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    const visible = containerRect.width > 0 && activeRect.width > 0;
+    const shouldAnimate = Boolean(animate) && visible && !reduced;
+    const x = activeRect.left - containerRect.left - container.clientLeft;
+    const y = activeRect.top - containerRect.top - container.clientTop;
+
+    if (!shouldAnimate) indicator.style.transition = 'none';
+    indicator.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    indicator.style.width = `${activeRect.width}px`;
+    indicator.style.height = `${activeRect.height}px`;
+    indicator.style.opacity = '1';
+    if (!shouldAnimate) {
+        void indicator.offsetWidth;
+        indicator.style.removeProperty('transition');
+    }
+}
+
 // ── Global Preferences ──────────────────────────────────
 const AppPreferences = {
     _showLunar: document.documentElement.dataset.showLunar === '1',
@@ -119,6 +153,7 @@ const BabySwitcher = {
             if (indicator) {
                 indicator.style.opacity = '0';
                 indicator.style.width = '0';
+                indicator.style.height = '0';
             }
             return;
         }
@@ -147,22 +182,7 @@ const BabySwitcher = {
     positionIndicator(root, animate = true) {
         const indicator = root.querySelector('.baby-switcher-indicator');
         const active = root.querySelector('[data-baby-option][aria-current="true"]');
-        if (!indicator || !active) return;
-        const rootRect = root.getBoundingClientRect();
-        const activeRect = active.getBoundingClientRect();
-        const reduced = window.MotionFX?.reducedMotion.matches;
-        const x = activeRect.left - rootRect.left - root.clientLeft;
-        const y = activeRect.top - rootRect.top - root.clientTop;
-
-        if (!animate || reduced) indicator.style.transition = 'none';
-        indicator.style.width = `${activeRect.width}px`;
-        indicator.style.height = `${activeRect.height}px`;
-        indicator.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-        indicator.style.opacity = '1';
-        if (!animate || reduced) {
-            void indicator.offsetWidth;
-            indicator.style.transition = '';
-        }
+        positionSliderIndicator({ indicator, container: root, active, animate });
     },
 
     bind(root) {
