@@ -3406,11 +3406,56 @@ body.app-modal-open #fab-overlay {
 .cal-legend-dot {
     width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex-shrink: 0;
 }
+.calendar-date-status {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+    color: var(--c-danger);
+    font-size: var(--text-meta);
+    line-height: 1.4;
+    text-align: center;
+}
+.calendar-date-status[hidden],
+.calendar-date-retry[hidden] {
+    display: none;
+}
+.calendar-date-retry {
+    min-height: var(--control-height-sm);
+    padding-inline: var(--space-3);
+}
+.calendar-date-retry svg {
+    width: 14px;
+    height: 14px;
+}
+.calendar-legend {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    align-items: center;
+    gap: var(--space-1);
+    width: 100%;
+    max-width: 28rem;
+    margin: var(--space-3) auto 0;
+    color: var(--c-text-muted);
+    font-size: var(--text-meta);
+    line-height: 1.4;
+}
+.calendar-legend-item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-1);
+    min-width: 0;
+    white-space: nowrap;
+}
 @media (max-width: 360px) {
     .cal-day { border-radius: var(--radius-xs); }
     .calendar-day-indicator { border-radius: var(--radius-xs); }
     .cal-dots span { width: 3px; height: 3px; }
     .cal-dots { gap: 1px; }
+    .calendar-legend { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (min-width: 768px) {
     .cal-wrap { max-width: 100%; }

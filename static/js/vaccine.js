@@ -10,10 +10,13 @@ let _scheduleLoaded = false;
 let _vaccineListRendered = false;
 let _vaccineRequest = null;
 let _scheduleRequest = null;
+let _calendarLoadController = null;
+let _calendarLoadToken = 0;
 let _vaccineSummaryTimer = null;
 let _growthTabsReady = false;
 let _growthTabAnimations = [];
 let _growthTabSwitchToken = 0;
+const growthCalendarClient = GrowthCalendarData.createClient({ api, apiItems });
 
 function initVaccine() {
     // 重置 Tab 状态及事件委托标志，保证 SPA 重新进入时可重入
@@ -25,11 +28,14 @@ function initVaccine() {
     _healthLoaded = false;
     _countdownLoaded = false;
     _countdownDataLoaded = false;
+    countdownData = [];
     _vaccineDelegateBound = false;
     _scheduleLoaded = false;
     _vaccineListRendered = false;
     _vaccineRequest = null;
-    _scheduleRequest = null;
+    growthCalendarClient.clearSnapshotCache();
+    cancelCalendarLoad();
+    _countdownLoadToken++;
     _vaccineSummaryTimer = null;
     _growthTabsReady = false;
     _growthTabAnimations = [];
@@ -998,25 +1004,38 @@ async function deleteHealthFromRecord() {
 // ═════════════════════════════════════════════════════════
 let countdownData = [];
 let _countdownRequest = null;
+let _countdownLoadToken = 0;
 
-async function fetchCountdownData() {
-    if (_countdownRequest) return _countdownRequest;
-    const request = api('/api/countdowns?pageSize=200').then(apiItems);
-    _countdownRequest = request;
+async function fetchCountdownData({
+    babyId = activeGrowthBabyId(),
+    signal = null,
+    shared = !signal,
+} = {}) {
+    if (!shared) return growthCalendarClient.fetchCountdownData(babyId, { signal });
+    if (_countdownRequest?.babyId === babyId) return _countdownRequest.promise;
+
+    const request = growthCalendarClient.fetchCountdownData(babyId);
+    const entry = { babyId, promise: request };
+    _countdownRequest = entry;
     try {
         return await request;
     } finally {
-        if (_countdownRequest === request) _countdownRequest = null;
+        if (_countdownRequest === entry) _countdownRequest = null;
     }
 }
 
 async function loadCountdown() {
+    const token = ++_countdownLoadToken;
+    const babyId = activeGrowthBabyId();
     try {
-        countdownData = await fetchCountdownData();
+        const list = await fetchCountdownData({ babyId });
+        if (token !== _countdownLoadToken || babyId !== activeGrowthBabyId()) return;
+        countdownData = list || [];
         _countdownDataLoaded = true;
         renderCountdownList();
         _countdownLoaded = true;
     } catch (e) {
+        if (token !== _countdownLoadToken || babyId !== activeGrowthBabyId()) return;
         console.error('加载倒数日失败:', e);
         const container = document.getElementById('countdown-list');
         const count = document.getElementById('countdown-count');
@@ -1146,44 +1165,181 @@ let healthCompletedDates = new Set();
 let healthPlannedDates = new Set();
 let countdownDates = new Map();
 
+function activeGrowthBabyId() {
+    return Number(document.documentElement.dataset.activeBabyId) || 0;
+}
+
 function formatDateISO(d) {
     return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
-async function initCalendar() {
-    if (_scheduleRequest) return _scheduleRequest;
-    const request = (async () => {
-        const now = new Date();
-        calYear = now.getFullYear();
-        calMonth = now.getMonth();
-        selectedDate = formatDateISO(now);
-        const dp = document.getElementById('schedule-date-picker');
-        if (dp) dp.value = selectedDate;
-        updateDateDisplay(selectedDate);
-        recordDates.clear();
-        vaccineVaccinatedDates.clear();
-        vaccineOverdueDates.clear();
-        vaccineUpcomingDates.clear();
-        healthCompletedDates.clear();
-        healthPlannedDates.clear();
-        countdownDates.clear();
-        renderCalendar();
-        updateDateDiffLabel(selectedDate);
-        scheduleVaccineSummary();
-        await Promise.all([loadRecordDates(), loadVaccineDates(), loadHealthDates(), loadCountdownDates()]);
-        _scheduleLoaded = true;
-        renderCalendar();
-        updateDateDiffLabel(selectedDate);
-        requestAnimationFrame(() => {
-            if (selectedDate) loadRecords(selectedDate);
-        });
-    })();
-    _scheduleRequest = request;
-    try {
-        return await request;
-    } finally {
-        if (_scheduleRequest === request) _scheduleRequest = null;
+function cancelCalendarLoad() {
+    if (_calendarLoadController) {
+        _calendarLoadController.abort();
+        _calendarLoadController = null;
     }
+    _calendarLoadToken++;
+    _scheduleRequest = null;
+}
+
+function isCalendarLoadCurrent(context) {
+    return Boolean(
+        context
+        && !context.controller.signal.aborted
+        && context.token === _calendarLoadToken
+        && context.babyId === activeGrowthBabyId()
+        && context.year === calYear
+    );
+}
+
+function resetCalendarData() {
+    recordDates = new Set();
+    vaccineVaccinatedDates = new Set();
+    vaccineOverdueDates = new Set();
+    vaccineUpcomingDates = new Set();
+    healthCompletedDates = new Set();
+    healthPlannedDates = new Set();
+    countdownDates = new Map();
+}
+
+function applyCalendarSnapshot(snapshot) {
+    recordDates = snapshot.recordDates;
+    vaccineVaccinatedDates = snapshot.vaccineVaccinatedDates;
+    vaccineOverdueDates = snapshot.vaccineOverdueDates;
+    vaccineUpcomingDates = snapshot.vaccineUpcomingDates;
+    healthCompletedDates = snapshot.healthCompletedDates;
+    healthPlannedDates = snapshot.healthPlannedDates;
+    countdownDates = snapshot.countdownDates;
+}
+
+function setCalendarDateStatus(state = 'idle', message = '') {
+    const status = document.getElementById('calendar-date-status');
+    if (!status) return;
+    const text = status.querySelector('[data-calendar-date-status-text]');
+    const retry = status.querySelector('.calendar-date-retry');
+    const loading = state === 'loading';
+    const visible = loading || state === 'error';
+
+    status.hidden = !visible;
+    status.setAttribute('role', state === 'error' ? 'alert' : 'status');
+    if (text) {
+        text.textContent = loading ? (message || '正在加载日历提示…') : message;
+    }
+    if (retry) retry.hidden = loading;
+}
+
+function resetCalendarView() {
+    const now = new Date();
+    calYear = now.getFullYear();
+    calMonth = now.getMonth();
+    selectedDate = formatDateISO(now);
+    const dp = document.getElementById('schedule-date-picker');
+    if (dp) dp.value = selectedDate;
+    updateDateDisplay(selectedDate);
+    resetCalendarData();
+    setCalendarDateStatus('idle');
+    renderCalendar();
+    updateDateDiffLabel(selectedDate);
+    scheduleVaccineSummary();
+}
+
+function initCalendar() {
+    if (_scheduleRequest) return _scheduleRequest;
+    resetCalendarView();
+    return loadCalendarYear(calYear, {
+        renderBeforeLoad: false,
+        loadSelectedRecords: true,
+    });
+}
+
+function retryCalendarDates() {
+    return loadCalendarYear(calYear, {
+        force: true,
+        loadSelectedRecords: true,
+    });
+}
+
+function loadCalendarYear(year, {
+    force = false,
+    renderBeforeLoad = true,
+    loadSelectedRecords = false,
+} = {}) {
+    const babyId = activeGrowthBabyId();
+    const cached = force ? null : growthCalendarClient.peekSnapshot(babyId, year);
+    if (cached) {
+        cancelCalendarLoad();
+        applyCalendarSnapshot(cached);
+        _scheduleLoaded = true;
+        setCalendarDateStatus('idle');
+        renderCalendar();
+        if (loadSelectedRecords && calYear === year && selectedDate?.startsWith(`${year}-`)) {
+            requestAnimationFrame(() => {
+                if (calYear === year && selectedDate) loadRecords(selectedDate);
+            });
+        }
+        return Promise.resolve(true);
+    }
+
+    setCalendarDateStatus('loading', `正在加载 ${year} 年日历提示…`);
+    if (renderBeforeLoad) renderCalendar();
+    return startCalendarLoad({ year, force, loadSelectedRecords });
+}
+
+function startCalendarLoad({
+    year,
+    force = false,
+    loadSelectedRecords = false,
+}) {
+    if (_calendarLoadController) _calendarLoadController.abort();
+    const controller = new AbortController();
+    _calendarLoadController = controller;
+    const context = {
+        controller,
+        token: ++_calendarLoadToken,
+        babyId: activeGrowthBabyId(),
+        year,
+        loadSelectedRecords,
+    };
+
+    const request = (async () => {
+        try {
+            const snapshot = await growthCalendarClient.loadSnapshot(context.babyId, {
+                year: context.year,
+                force,
+                signal: controller.signal,
+                isCurrent: () => isCalendarLoadCurrent(context),
+            });
+            if (!snapshot || !isCalendarLoadCurrent(context)) return false;
+
+            applyCalendarSnapshot(snapshot);
+            _scheduleLoaded = true;
+            setCalendarDateStatus('idle');
+            renderCalendar();
+            updateDateDiffLabel(selectedDate);
+            if (context.loadSelectedRecords
+                && selectedDate?.startsWith(`${context.year}-`)) {
+                requestAnimationFrame(() => {
+                    if (isCalendarLoadCurrent(context) && selectedDate) {
+                        loadRecords(selectedDate);
+                    }
+                });
+            }
+            return true;
+        } catch (error) {
+            if (error?.name === 'AbortError' || !isCalendarLoadCurrent(context)) return false;
+            setCalendarDateStatus(
+                'error',
+                error.message || `${context.year} 年日历提示加载失败，请重试`,
+            );
+            return false;
+        }
+    })();
+
+    _scheduleRequest = request;
+    return request.finally(() => {
+        if (_calendarLoadController === controller) _calendarLoadController = null;
+        if (_scheduleRequest === request) _scheduleRequest = null;
+    });
 }
 
 function scheduleVaccineSummary() {
@@ -1197,55 +1353,16 @@ function scheduleVaccineSummary() {
     }, 160);
 }
 
-async function loadRecordDates() {
-    try {
-        const dates = apiItems(await api('/api/records/dates?pageSize=200'));
-        dates.forEach(d => recordDates.add(d));
-    } catch (e) { /* ignore */ }
-}
-
-async function loadVaccineDates() {
-    try {
-        const data = await api('/api/vaccines/dates');
-        if (data.vaccinated) data.vaccinated.forEach(d => vaccineVaccinatedDates.add(d));
-        if (data.overdue) data.overdue.forEach(d => vaccineOverdueDates.add(d));
-        if (data.upcoming) data.upcoming.forEach(d => vaccineUpcomingDates.add(d));
-    } catch (e) { /* ignore */ }
-}
-
-async function loadHealthDates() {
-    try {
-        const data = await api('/api/health-followups/dates');
-        if (data.completed) data.completed.forEach(d => healthCompletedDates.add(d));
-        if (data.upcoming) data.upcoming.forEach(d => healthPlannedDates.add(d));
-        if (data.overdue) data.overdue.forEach(d => healthPlannedDates.add(d));
-    } catch (e) { /* ignore */ }
-}
-
-async function loadCountdownDates() {
-    try {
-        const list = await fetchCountdownData();
-        countdownData = list;
-        _countdownDataLoaded = true;
-        countdownDates.clear();
-        list.forEach(c => {
-            if (!countdownDates.has(c.target_date)) {
-                countdownDates.set(c.target_date, []);
-            }
-            countdownDates.get(c.target_date).push(c);
-        });
-        if (_currentTab === 'countdown') {
-            renderCountdownList();
-            _countdownLoaded = true;
-        }
-    } catch (e) { /* ignore */ }
-}
-
 function changeMonth(delta) {
+    const previousYear = calYear;
     calMonth += delta;
     if (calMonth > 11) { calMonth = 0; calYear++; }
     if (calMonth < 0) { calMonth = 11; calYear--; }
-    renderCalendar();
+    if (calYear !== previousYear) {
+        loadCalendarYear(calYear);
+    } else {
+        renderCalendar();
+    }
 }
 
 function renderCalendar() {
@@ -1328,12 +1445,17 @@ function selectDate(dateStr) {
 
 function onScheduleDatePick(dateStr) {
     if (!dateStr) return;
+    const previousYear = calYear;
     const d = new Date(dateStr);
     calYear = d.getFullYear();
     calMonth = d.getMonth();
     selectedDate = dateStr;
     updateDateDisplay(dateStr);
-    renderCalendar();
+    if (calYear !== previousYear) {
+        loadCalendarYear(calYear);
+    } else {
+        renderCalendar();
+    }
     updateDateDiffLabel(dateStr);
     loadRecords(dateStr);
 }

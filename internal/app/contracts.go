@@ -250,6 +250,18 @@ func paginationParams(r *http.Request) (int, int, error) {
 	return page, pageSize, nil
 }
 
+func requiredCalendarYear(r *http.Request) (int, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("year"))
+	if raw == "" {
+		return 0, errors.New("year is required")
+	}
+	year, err := strconv.Atoi(raw)
+	if err != nil || year < 1 || year > 9999 {
+		return 0, errors.New("year must be an integer between 1 and 9999")
+	}
+	return year, nil
+}
+
 func pageOffset(page, pageSize int) int {
 	return (page - 1) * pageSize
 }

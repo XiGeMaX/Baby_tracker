@@ -45,6 +45,7 @@ go test -race ./...
 while IFS= read -r -d '' file; do
     node --check "${file}"
 done < <(find static -type f -name '*.js' ! -path 'static/vendor/*' -print0)
+node --test tests/js/*.test.js
 
 if [[ "${SMOKE_TEST:-0}" == "1" ]]; then
     command -v curl >/dev/null || {

@@ -389,6 +389,7 @@ func TestAPIReadEndpointsRequireAuthentication(t *testing.T) {
 		"/api/records/recent",
 		"/api/records/1",
 		"/api/records",
+		"/api/growth-calendar/dates?year=2026",
 		"/api/baby",
 		"/api/settings",
 		"/api/milk-estimate",

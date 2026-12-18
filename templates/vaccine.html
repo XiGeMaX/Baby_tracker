@@ -50,14 +50,21 @@
                     <span id="calendar-day-indicator" class="calendar-day-indicator" aria-hidden="true"></span>
                     <div class="cal-grid" id="cal-grid"></div>
                 </div>
+                <div id="calendar-date-status" class="calendar-date-status" role="status" hidden>
+                    <span data-calendar-date-status-text>日历提示加载失败，请重试</span>
+                    <button type="button" class="btn-secondary text-xs calendar-date-retry" onclick="retryCalendarDates()">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                        <span>重试</span>
+                    </button>
+                </div>
                 <!-- 图例 -->
-                <div class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 mt-3 text-[10px] text-text-muted">
-                    <span class="flex items-center gap-1"><span class="cal-dot-feed cal-legend-dot"></span>喂养</span>
-                    <span class="flex items-center gap-1"><span class="cal-dot-vaccine cal-legend-dot"></span>疫苗</span>
-                    <span class="flex items-center gap-1"><span class="cal-dot-health cal-legend-dot"></span>随访</span>
-                    <span class="flex items-center gap-1"><span class="cal-dot-countdown cal-legend-dot"></span>倒数日</span>
-                    <span class="flex items-center gap-1"><span class="cal-dot-upcoming cal-legend-dot"></span>计划</span>
-                    <span class="flex items-center gap-1"><span class="cal-dot-overdue cal-legend-dot"></span>逾期</span>
+                <div class="calendar-legend">
+                    <span class="calendar-legend-item"><span class="cal-dot-feed cal-legend-dot"></span>喂养</span>
+                    <span class="calendar-legend-item"><span class="cal-dot-vaccine cal-legend-dot"></span>疫苗</span>
+                    <span class="calendar-legend-item"><span class="cal-dot-health cal-legend-dot"></span>随访</span>
+                    <span class="calendar-legend-item"><span class="cal-dot-countdown cal-legend-dot"></span>倒数日</span>
+                    <span class="calendar-legend-item"><span class="cal-dot-upcoming cal-legend-dot"></span>计划</span>
+                    <span class="calendar-legend-item"><span class="cal-dot-overdue cal-legend-dot"></span>逾期</span>
                 </div>
             </div>
         </div>

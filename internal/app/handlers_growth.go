@@ -1145,6 +1145,11 @@ func (a *App) getCountdowns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "加载倒数日失败")
 		return
 	}
+	setCountdownDaysLeft(rows)
+	writePaginated(w, rows, total, page, pageSize)
+}
+
+func setCountdownDaysLeft(rows []countdownDTO) {
 	todayDate := today()
 	for index := range rows {
 		target, err := parseDate(rows[index].TargetDate)
@@ -1155,7 +1160,6 @@ func (a *App) getCountdowns(w http.ResponseWriter, r *http.Request) {
 			rows[index].DaysLeft = &daysLeft
 		}
 	}
-	writePaginated(w, rows, total, page, pageSize)
 }
 
 func (a *App) addCountdown(w http.ResponseWriter, r *http.Request) {
