@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-app-base="{{ app_base }}" data-active-baby-id="{{ active_baby_id }}" data-baby-color="{{ active_baby_color }}" data-show-lunar="{% if show_lunar %}1{% else %}0{% endif %}">
+<html lang="zh-CN" data-app-base="{{ app_base }}" data-active-baby-id="{{ active_baby_id }}" data-baby-color="{{ active_baby_color }}" data-show-lunar="{% if show_lunar %}1{% else %}0{% endif %}" data-elder-mode="{% if elder_mode %}1{% else %}0{% endif %}" style="--elder-ui-scale: {{ elder_ui_ratio }}; --elder-text-scale: {{ elder_text_ratio }};">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -57,17 +57,17 @@
             </div>
         </div>
         <div class="flex flex-col gap-2 flex-1">
-            <a href="/" class="nav-item {% if active_page == 'dashboard' %}active{% endif %}" title="总览" aria-label="总览">
+            <a href="/" class="nav-item {% if active_page == 'dashboard' %}active{% endif %}" title="总览" aria-label="总览"{% if active_page == 'dashboard' %} aria-current="page"{% endif %}>
                 <i data-lucide="layout-dashboard" class="w-5 h-5" aria-hidden="true"></i>
             </a>
-            <a href="/trends" class="nav-item {% if active_page == 'trends' %}active{% endif %}" title="趋势" aria-label="趋势">
+            <a href="/trends" class="nav-item {% if active_page == 'trends' %}active{% endif %}" title="趋势" aria-label="趋势"{% if active_page == 'trends' %} aria-current="page"{% endif %}>
                 <i data-lucide="bar-chart-3" class="w-5 h-5" aria-hidden="true"></i>
             </a>
-            <a href="/vaccine" class="nav-item {% if active_page == 'vaccine' %}active{% endif %}" title="成长" aria-label="成长">
+            <a href="/vaccine" class="nav-item {% if active_page == 'vaccine' %}active{% endif %}" title="成长" aria-label="成长"{% if active_page == 'vaccine' %} aria-current="page"{% endif %}>
                 <i data-lucide="sprout" class="w-5 h-5" aria-hidden="true"></i>
             </a>
             {% if current_user and current_user.role == 'admin' %}
-            <a href="/admin" class="nav-item {% if active_page == 'admin' %}active{% endif %}" title="管理" aria-label="管理">
+            <a href="/admin" class="nav-item {% if active_page == 'admin' %}active{% endif %}" title="管理" aria-label="管理"{% if active_page == 'admin' %} aria-current="page"{% endif %}>
                 <i data-lucide="settings" class="w-5 h-5" aria-hidden="true"></i>
             </a>
             {% endif %}
@@ -100,20 +100,20 @@
 
         <!-- 展开菜单 -->
         <div id="fab-menu" class="fixed bottom-20 right-4 z-[56] flex flex-col-reverse gap-2 items-end pointer-events-none" aria-hidden="true">
-            <a href="/" class="fab-item {% if active_page == 'dashboard' %}active{% endif %}" data-fab-link>
+            <a href="/" class="fab-item {% if active_page == 'dashboard' %}active{% endif %}" data-fab-link{% if active_page == 'dashboard' %} aria-current="page"{% endif %}>
                 <i data-lucide="layout-dashboard" class="w-5 h-5" aria-hidden="true"></i>
                 <span>总览</span>
             </a>
-            <a href="/trends" class="fab-item {% if active_page == 'trends' %}active{% endif %}" data-fab-link>
+            <a href="/trends" class="fab-item {% if active_page == 'trends' %}active{% endif %}" data-fab-link{% if active_page == 'trends' %} aria-current="page"{% endif %}>
                 <i data-lucide="bar-chart-3" class="w-5 h-5" aria-hidden="true"></i>
                 <span>趋势</span>
             </a>
-            <a href="/vaccine" class="fab-item {% if active_page == 'vaccine' %}active{% endif %}" data-fab-link>
+            <a href="/vaccine" class="fab-item {% if active_page == 'vaccine' %}active{% endif %}" data-fab-link{% if active_page == 'vaccine' %} aria-current="page"{% endif %}>
                 <i data-lucide="sprout" class="w-5 h-5" aria-hidden="true"></i>
                 <span>成长</span>
             </a>
             {% if current_user and current_user.role == 'admin' %}
-            <a href="/admin" class="fab-item {% if active_page == 'admin' %}active{% endif %}" data-fab-link>
+            <a href="/admin" class="fab-item {% if active_page == 'admin' %}active{% endif %}" data-fab-link{% if active_page == 'admin' %} aria-current="page"{% endif %}>
                 <i data-lucide="settings" class="w-5 h-5" aria-hidden="true"></i>
                 <span>管理</span>
             </a>
@@ -264,6 +264,7 @@
             menu.classList.add('is-open');
             menu.setAttribute('aria-hidden', 'false');
             btn.setAttribute('aria-expanded', 'true');
+            btn.setAttribute('aria-label', '关闭导航');
 
             overlay.classList.remove('opacity-0', 'pointer-events-none');
             overlay.classList.add('opacity-100', 'pointer-events-auto');
@@ -272,13 +273,17 @@
             menuIcon.style.opacity = '0';
             closeIcon.style.transform = 'rotate(0deg) scale(1)';
             closeIcon.style.opacity = '1';
+            requestAnimationFrame(() => {
+                const firstItem = menu.querySelector('.fab-item:not(:disabled)');
+                firstItem?.focus({ preventScroll: true });
+            });
         }
 
         function setFabInstant(enabled) {
             document.getElementById('fab-nav')?.classList.toggle('is-instant', enabled);
         }
 
-        function fabClose({ immediate = false } = {}) {
+        function fabClose({ immediate = false, restoreFocus = true } = {}) {
             fabOpen = false;
             setFabInstant(immediate);
             const overlay = document.getElementById('fab-overlay');
@@ -290,6 +295,7 @@
             menu.classList.remove('is-open');
             menu.setAttribute('aria-hidden', 'true');
             btn.setAttribute('aria-expanded', 'false');
+            btn.setAttribute('aria-label', '打开导航');
             document.querySelectorAll('.fab-item').forEach(item => {
                 item.style.transform = '';
                 item.style.opacity = '';
@@ -303,14 +309,37 @@
             menuIcon.style.opacity = '1';
             closeIcon.style.transform = 'rotate(-90deg) scale(0)';
             closeIcon.style.opacity = '0';
+            if (restoreFocus) btn.focus({ preventScroll: true });
         }
 
         // FAB 导航链接点击处理
         document.addEventListener('click', function(e) {
             const fabLink = e.target.closest('[data-fab-link]');
             if (fabLink && fabOpen) {
-                fabClose({ immediate: true });
+                fabClose({ immediate: true, restoreFocus: false });
             }
+        });
+        document.addEventListener('keydown', function(e) {
+            if (!fabOpen) return;
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                fabClose();
+                return;
+            }
+            if (e.key !== 'Tab') return;
+            const menu = document.getElementById('fab-menu');
+            const btn = document.getElementById('fab-btn');
+            const focusables = [
+                ...menu.querySelectorAll('.fab-item:not(:disabled)'),
+                btn,
+            ];
+            const index = focusables.indexOf(document.activeElement);
+            if (index < 0) return;
+            e.preventDefault();
+            const next = e.shiftKey
+                ? (index - 1 + focusables.length) % focusables.length
+                : (index + 1) % focusables.length;
+            focusables[next].focus({ preventScroll: true });
         });
     </script>
     <script src="/static/vendor/lucide.min.js"></script>

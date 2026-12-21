@@ -196,9 +196,13 @@ type authPreferencesInput struct {
 }
 
 type userPatchInput struct {
-	Status   Optional[string] `json:"status"`
-	Username Optional[string] `json:"username"`
-	Password Optional[string] `json:"password"`
+	Status         Optional[string]       `json:"status"`
+	Username       Optional[string]       `json:"username"`
+	Password       Optional[string]       `json:"password"`
+	Role           Optional[string]       `json:"role"`
+	ElderMode      Optional[flexibleBool] `json:"elder_mode"`
+	ElderUIScale   Optional[int64]        `json:"elder_ui_scale"`
+	ElderTextScale Optional[int64]        `json:"elder_text_scale"`
 }
 
 func validateRecordState(typ, subType string, amount *float64, duration *int64, temperature *float64) error {
@@ -336,19 +340,11 @@ func applyRecordPatch(values recordCreateValues, input recordPatchInput) (record
 }
 
 func validateQuickButtonState(typ, subType, label string, amount *float64, sortOrder *int64) error {
-	if !validRecordType(strings.TrimSpace(typ)) {
-		return errorsNewRecord("无效的记录类型")
-	}
-	if strings.TrimSpace(subType) == "" {
-		return errorsNewRecord("缺少 sub_type")
+	if err := validateRecordState(typ, subType, amount, nil, nil); err != nil {
+		return err
 	}
 	if strings.TrimSpace(label) == "" {
 		return errorsNewRecord("缺少 label")
-	}
-	if amount != nil {
-		if err := validateFinite(*amount, "amount", minRecordAmount, maxRecordAmount); err != nil {
-			return errorsNewRecord(err.Error())
-		}
 	}
 	if sortOrder != nil {
 		if *sortOrder < 0 || *sortOrder > 100000 {
@@ -580,8 +576,35 @@ func optionalStringValue(value *string) string {
 
 func asFloatPointer(value any) *float64 {
 	switch typed := value.(type) {
+	case int:
+		converted := float64(typed)
+		return &converted
+	case int64:
+		converted := float64(typed)
+		return &converted
+	case float32:
+		converted := float64(typed)
+		return &converted
 	case float64:
 		return &typed
+	case *int:
+		if typed == nil {
+			return nil
+		}
+		converted := float64(*typed)
+		return &converted
+	case *int64:
+		if typed == nil {
+			return nil
+		}
+		converted := float64(*typed)
+		return &converted
+	case *float32:
+		if typed == nil {
+			return nil
+		}
+		converted := float64(*typed)
+		return &converted
 	case *float64:
 		return typed
 	default:
@@ -591,8 +614,17 @@ func asFloatPointer(value any) *float64 {
 
 func asIntPointer(value any) *int64 {
 	switch typed := value.(type) {
+	case int:
+		converted := int64(typed)
+		return &converted
 	case int64:
 		return &typed
+	case *int:
+		if typed == nil {
+			return nil
+		}
+		converted := int64(*typed)
+		return &converted
 	case *int64:
 		return typed
 	default:

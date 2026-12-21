@@ -88,9 +88,10 @@ func (l *loginRateLimiter) cleanup(now time.Time) {
 
 func loginRateKeys(r *http.Request, username string) []string {
 	host := requestIP(r)
+	username = strings.ToLower(strings.TrimSpace(username))
 	return []string{
 		"ip:" + host,
-		"user:" + strings.ToLower(strings.TrimSpace(username)),
+		"ip-user:" + host + "\x00" + username,
 	}
 }
 

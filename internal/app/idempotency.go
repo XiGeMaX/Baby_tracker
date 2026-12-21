@@ -46,15 +46,42 @@ func (a *App) runIdempotentJSON(
 	}
 
 	recorder := newBufferedResponseWriter()
+	finalized := false
+	defer func() {
+		if finalized {
+			return
+		}
+		finalizeCtx, cancel := detachedIdempotencyContext(r.Context())
+		defer cancel()
+		if err := a.releaseIdempotencyKey(finalizeCtx, actor, key); err != nil {
+			a.logger.Error("release interrupted idempotent request", "key", key, "error", err)
+		}
+	}()
 	handler(recorder)
+	finalizeCtx, cancel := detachedIdempotencyContext(r.Context())
+	defer cancel()
+	if recorder.statusCode() < http.StatusOK || recorder.statusCode() >= http.StatusMultipleChoices {
+		finalized = true
+		if err := a.releaseIdempotencyKey(finalizeCtx, actor, key); err != nil {
+			a.logger.Error("release failed idempotent request", "key", key, "error", err)
+		}
+		recorder.copyTo(w)
+		return
+	}
+
+	finalized = true
 	if err := a.completeIdempotencyKey(
-		r.Context(), actor, key, recorder.statusCode(), recorder.body.Bytes(),
+		finalizeCtx, actor, key, recorder.statusCode(), recorder.body.Bytes(),
 	); err != nil {
 		a.logger.Error("store idempotent response", "key", key, "error", err)
 		writeError(w, http.StatusInternalServerError, "保存幂等响应失败")
 		return
 	}
 	recorder.copyTo(w)
+}
+
+func detachedIdempotencyContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), idempotencyFinalizeTimeout)
 }
 
 func idempotencyActor(r *http.Request) string {
@@ -174,8 +201,11 @@ func (a *App) claimIdempotencyKey(
 	now := time.Now()
 	nowString := now.Format(apiTimestampLayout)
 	expiresAt := now.Add(idempotencyRetention).Format(apiTimestampLayout)
+	interruptedBefore := now.Add(-idempotencyInProgressTimeout).Format(apiTimestampLayout)
 	if _, err := a.db.ExecContext(ctx,
-		"DELETE FROM idempotency_keys WHERE expires_at <= ?", nowString); err != nil {
+		`DELETE FROM idempotency_keys
+		 WHERE expires_at <= ? OR (state = 'in_progress' AND created_at <= ?)`,
+		nowString, interruptedBefore); err != nil {
 		return false, fmt.Errorf("remove expired idempotency keys: %w", err)
 	}
 	result, err := a.db.ExecContext(ctx, `
@@ -193,6 +223,25 @@ func (a *App) claimIdempotencyKey(
 		return false, fmt.Errorf("inspect idempotency claim: %w", err)
 	}
 	return affected == 1, nil
+}
+
+func (a *App) releaseIdempotencyKey(ctx context.Context, actor, key string) error {
+	result, err := a.db.ExecContext(ctx, `
+		DELETE FROM idempotency_keys
+		WHERE actor = ? AND key = ? AND state = 'in_progress'`,
+		actor, key,
+	)
+	if err != nil {
+		return fmt.Errorf("release idempotency key: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("inspect idempotency release: %w", err)
+	}
+	if affected != 1 {
+		return errors.New("idempotency key is no longer in progress")
+	}
+	return nil
 }
 
 func (a *App) completeIdempotencyKey(

@@ -12,7 +12,7 @@ import (
 // the generated credentials for the CLI command.
 func (a *App) ResetAdminPassword(ctx context.Context) (string, string, error) {
 	admin, err := a.queryOne(ctx,
-		"SELECT id, username FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
+		"SELECT id, username FROM users WHERE role = 'admin' ORDER BY is_primary_admin DESC, id LIMIT 1")
 	if err != nil {
 		if isNoRows(err) {
 			username := "admin"
@@ -21,7 +21,7 @@ func (a *App) ResetAdminPassword(ctx context.Context) (string, string, error) {
 				return "", "", err
 			}
 			if _, insertErr := a.db.ExecContext(ctx,
-				"INSERT INTO users (username, password_hash, nickname, role, status) VALUES (?, ?, '管理员', 'admin', 'approved')",
+				"INSERT INTO users (username, password_hash, nickname, role, status, is_primary_admin) VALUES (?, ?, '管理员', 'admin', 'approved', 1)",
 				username, hashPassword(password)); insertErr != nil {
 				return "", "", fmt.Errorf("create missing administrator: %w", insertErr)
 			}
@@ -37,7 +37,7 @@ func (a *App) ResetAdminPassword(ctx context.Context) (string, string, error) {
 		return "", "", err
 	}
 	if _, err := a.db.ExecContext(ctx,
-		"UPDATE users SET password_hash = ? WHERE id = ?",
+		"UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?",
 		hashPassword(password), intValue(admin["id"])); err != nil {
 		return "", "", err
 	}

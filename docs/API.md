@@ -12,6 +12,7 @@
 - 日期使用 `YYYY-MM-DD`，本地时间使用 `YYYY-MM-DD HH:MM:SS`，备份导出时间使用 RFC 3339。
 - 普通 JSON 请求体上限为 2 MiB；备份恢复使用 `multipart/form-data`，上限为 64 MiB。超过上限返回 `413 PAYLOAD_TOO_LARGE`。
 - API 响应默认设置 `Cache-Control: no-store`，客户端不应缓存业务数据。
+- 所有响应都禁止 MIME 类型嗅探、页面嵌入和跨站来源泄露，并默认关闭摄像头、定位与麦克风权限。
 
 ### JSON 与分页
 
@@ -40,6 +41,7 @@
 - 相同身份、相同 Key、相同方法、路径和请求体重放原响应，并返回 `X-Idempotency-Replayed: true`。
 - 相同 Key 搭配不同请求体返回 `422 IDEMPOTENCY_KEY_REUSED`。
 - 第一个请求仍在处理中时，重复请求返回 `409 IDEMPOTENCY_REQUEST_IN_PROGRESS`。
+- 未成功的处理会释放 Key，客户端修正请求后可以重试；超过 5 分钟仍停留在处理中状态的记录也允许重新接管。
 - 服务端持久化的请求 URI 不会保留 `api_key`、`access_token`、`token`、`password` 或 `secret` 查询参数的原值。
 - 客户端应为一次业务意图生成一个 Key，并在超时重试时重复使用同一个 Key。
 
@@ -144,11 +146,15 @@
   "nickname": "管理员",
   "role": "admin",
   "status": "approved",
+  "is_primary_admin": true,
+  "elder_mode": false,
+  "elder_ui_scale": 100,
+  "elder_text_scale": 100,
   "created_at": "2026-11-01 08:00:00"
 }
 ```
 
-密码长度为 6-128 位。注册用户名长度为 3-64 个字符，昵称最多 64 个字符；管理员修改用户名时保留至少 2 个字符的兼容下限。同一 IP 在 15 分钟内最多发起 5 次注册请求，超出后返回 `429 RATE_LIMITED` 和 `Retry-After`。注册账户默认状态为 `pending`，管理员审批后才能登录业务 API。
+密码长度为 6-128 位。注册用户名长度为 3-64 个字符，昵称最多 64 个字符；管理员修改用户名时保留至少 2 个字符的兼容下限。同一 IP 在 15 分钟内最多发起 5 次注册请求，超出后返回 `429 RATE_LIMITED` 和 `Retry-After`。登录失败按 IP 和“IP + 用户名”分别计数，达到 5 次后对应组合在 15 分钟内返回 `429 RATE_LIMITED`；其他 IP 使用正确密码仍可登录。注册账户默认状态为 `pending`，管理员审批后才能登录业务 API。
 
 ## 快速按钮 API
 
@@ -472,7 +478,7 @@
 | 方法 | 路径 | 认证 | 请求 | 成功响应 |
 |---|---|---|---|---|
 | GET | `/api/users` | 管理员 | 可选 `page`、`pageSize` | `200`，分页用户摘要 |
-| PATCH | `/api/users/{id}` | 管理员 | `status`、`username`、`password` 的任意组合 | `200`，`message`、`username` |
+| PATCH | `/api/users/{id}` | 管理员；`role` 仅主管理员 | `status`、`username`、`password`、`role`、`elder_mode`、`elder_ui_scale`、`elder_text_scale` 的任意组合 | `200`，`message`、`username`、角色和长辈模式字段 |
 | DELETE | `/api/users/{id}` | 管理员 | 无 | `200`，`message`；不能删除管理员 |
 | PATCH | `/api/users/{id}/password` | 管理员 | `password` | `200`，`message`、`username` |
 | PATCH | `/api/users/{id}/username` | 管理员 | `username` | `200`，`message`、`username` |
@@ -483,7 +489,9 @@
 | POST | `/api/data/clear` | 管理员 | 可选查询参数 `date`，或 JSON 字段 `date` / `_date` | `200`，指定日期摘要及 `message` |
 | GET | `/api/stats` | 已审批会话 | 无 | `200`，统计对象 |
 
-用户摘要包含 `id`、`username`、`nickname`、`role`、`status`、`created_at`。`POST /api/users/{id}/approve`、`POST /api/users/{id}/reject`、`PUT /api/users/{id}/password` 和 `PUT /api/users/{id}/username` 保留为已弃用兼容别名。
+用户摘要包含 `id`、`username`、`nickname`、`role`、`status`、`is_primary_admin`、`elder_mode`、`elder_ui_scale`、`elder_text_scale`、`created_at`。`is_primary_admin` 仅用于标识首个管理员；只有主管理员可以提交 `role: "admin"` 或 `role: "user"`，主管理员不能被降级、停用或删除。普通管理员可以重置自己的密码和普通成员的密码，但不能重置其他管理员的密码；主管理员可以重置任一用户的密码。管理员账号必须保持 `approved`。`POST /api/users/{id}/approve`、`POST /api/users/{id}/reject`、`PUT /api/users/{id}/password` 和 `PUT /api/users/{id}/username` 保留为已弃用兼容别名。
+
+所有管理员都可为任一成员配置长辈模式。`elder_ui_scale` 范围为 100-140，`elder_text_scale` 范围为 100-200，表示百分比；默认均为 100。设置按成员账号保存，在该成员后续加载页面时生效。网页提供 110/125、120/150 和 130/180 三组预设，也可独立调整两个比例。
 
 用户密码重置会递增该用户的会话版本，使此前签发的所有网页会话失效。管理员重置自己的密码时会收到包含新会话版本的 Cookie，当前浏览器可继续使用；其他旧 Cookie 必须重新登录。操作不存在的用户返回 `404 NOT_FOUND`。
 
@@ -499,13 +507,13 @@
 }
 ```
 
-CSV 导出的列包含 `ID`、`宝宝`、`类型`、`子类型`、量、时长、颜色、性状、体温、备注和时间，并覆盖全部宝宝的记录。
+CSV 导出的列包含 `ID`、`宝宝`、`类型`、`子类型`、量、时长、颜色、性状、体温、备注和时间，并覆盖全部宝宝的记录。以 `=`、`+`、`-`、`@` 或控制空白开头的文本单元格会前置单引号，避免被表格软件当作公式执行。
 
 备份结构：
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "exported_at": "2026-11-23T10:00:00.123456+08:00",
   "tables": {
     "records": {
@@ -516,9 +524,9 @@ CSV 导出的列包含 `ID`、`宝宝`、`类型`、`子类型`、量、时长�
 }
 ```
 
-备份版本 5 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，`users` 包含 `session_version`，记录和疫苗表包含 `sync_group_id`，全部宝宝业务表都带有 `baby_id`。未知表、未知列、重复列、无效主题色或任何插入错误都会使整次恢复失败并回滚。
+备份版本 6 包含 `babies`、`records`、`settings`、`users`、`quick_buttons`、`weight_logs`、`vaccine_records`、`vaccine_plan_overrides`、`vaccine_plan_deleted`、`vaccine_custom_plans`、`health_followup_records`、`health_followup_overrides`、`countdown_events`，其中 `babies` 包含 `color`，`users` 包含 `session_version`、`is_primary_admin` 和长辈模式字段，记录和疫苗表包含 `sync_group_id`，全部宝宝业务表都带有 `baby_id`。恢复后的数据必须至少保留一个宝宝和一个已批准管理员，所有宝宝业务行的 `baby_id` 必须引用已存在的宝宝。未知表、未知列、重复列、无效主题色、引用不一致或任何插入错误都会使整次恢复失败并回滚。
 
-恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的宝宝；缺少 `color` 列的宝宝使用默认主题色。恢复版本 3 或更早备份时，缺少 `session_version` 的用户会获得新的失效版本，恢复操作会刷新当前管理员 Cookie，其他旧网页会话必须重新登录。备份没有宝宝表时回退到当前数据库最早创建的宝宝。版本高于 5 的备份会被拒绝。
+恢复版本 1 或 2 备份时，缺少 `baby_id` 列或值的记录会映射到备份中最早创建的宝宝；缺少 `color` 列的宝宝使用默认主题色。恢复版本 3 或更早备份时，缺少 `session_version` 的用户会获得新的失效版本，恢复操作会刷新当前管理员 Cookie，其他旧网页会话必须重新登录。旧备份缺少主管理员或长辈模式列时会补上唯一主管理员和默认显示值。备份没有宝宝表时回退到当前数据库最早创建的宝宝。版本高于 6 的备份会被拒绝。
 
 `POST /api/data/clear` 只清除记录表，但会覆盖全部宝宝；不清除用户、设置、成长、疫苗、健康随访和倒数日数据。
 

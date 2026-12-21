@@ -32,6 +32,7 @@ const SpaRouter = {
         });
         window.addEventListener('popstate', () => this._onPopState());
         document.addEventListener('click', e => this._onClick(e));
+        this._updateNavActive(this._currentPage);
         this._bindNavIndicator();
         requestAnimationFrame(() => this._positionNavIndicator(false));
     },
@@ -199,6 +200,7 @@ const SpaRouter = {
             history.pushState({}, '', appUrl(url));
             this._currentPage = path;
             window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+            this._focusPageContent(currentContent);
         };
 
         const initializePage = () => {
@@ -227,6 +229,13 @@ const SpaRouter = {
             if (this._isNavigationCurrent(navigation)) this._setPageMotionActive(false);
         };
         motion.pageEnter(currentContent, direction).then(clearMotion, clearMotion);
+    },
+
+    _focusPageContent(content) {
+        if (!content) return;
+        const target = content.querySelector('h1') || content;
+        if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+        target.focus({ preventScroll: true });
     },
 
     _loadScript(src) {

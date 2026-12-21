@@ -400,6 +400,111 @@ func TestIdempotencyReplayMismatchAndInFlightConflict(t *testing.T) {
 	assertAPIError(t, inFlightResponse, http.StatusConflict, "IDEMPOTENCY_REQUEST_IN_PROGRESS")
 }
 
+func TestIdempotencyFinalizesDetachedFromCanceledRequest(t *testing.T) {
+	application := newTestApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	request := httptest.NewRequest(http.MethodPost, "/api/records", nil).WithContext(ctx)
+	request.RemoteAddr = "203.0.113.20:40000"
+	request.Header.Set("Idempotency-Key", "canceled-finalize")
+	response := httptest.NewRecorder()
+
+	application.runIdempotentJSON(response, request, []byte(`{"nonce":"a"}`),
+		func(target http.ResponseWriter) {
+			cancel()
+			writeJSON(target, http.StatusCreated, map[string]any{"message": "created"})
+		})
+
+	if response.Code != http.StatusCreated {
+		t.Fatalf("canceled idempotent response status = %d, body = %s",
+			response.Code, response.Body.String())
+	}
+	var state string
+	var status int
+	if err := application.db.QueryRowContext(t.Context(), `
+		SELECT state, response_status FROM idempotency_keys WHERE key = 'canceled-finalize'`,
+	).Scan(&state, &status); err != nil {
+		t.Fatal(err)
+	}
+	if state != "succeeded" || status != http.StatusCreated {
+		t.Fatalf("finalized idempotency state = %q/%d, want succeeded/%d",
+			state, status, http.StatusCreated)
+	}
+}
+
+func TestIdempotencyReleasesFailedResponsesForRetry(t *testing.T) {
+	application := newTestApp(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/records", nil)
+	request.RemoteAddr = "203.0.113.21:40000"
+	request.Header.Set("Idempotency-Key", "failed-retry")
+
+	failed := httptest.NewRecorder()
+	application.runIdempotentJSON(failed, request, []byte(`{"nonce":"a"}`),
+		func(target http.ResponseWriter) {
+			writeValidationError(target, "temporary validation failure", nil)
+		})
+	if failed.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("failed idempotent response status = %d", failed.Code)
+	}
+	var failedRows int
+	if err := application.db.QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM idempotency_keys WHERE key = 'failed-retry'`,
+	).Scan(&failedRows); err != nil {
+		t.Fatal(err)
+	}
+	if failedRows != 0 {
+		t.Fatalf("failed idempotency rows = %d, want 0", failedRows)
+	}
+
+	retried := httptest.NewRecorder()
+	application.runIdempotentJSON(retried, request, []byte(`{"nonce":"a"}`),
+		func(target http.ResponseWriter) {
+			writeJSON(target, http.StatusCreated, map[string]any{"message": "created"})
+		})
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("retried idempotent response status = %d, body = %s",
+			retried.Code, retried.Body.String())
+	}
+	if retried.Header().Get(idempotencyResponseHeader) != "" {
+		t.Fatal("first successful retry was unexpectedly replayed")
+	}
+}
+
+func TestStaleInProgressIdempotencyKeyCanBeReclaimed(t *testing.T) {
+	application := newTestApp(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/records", nil)
+	request.RemoteAddr = "203.0.113.22:40000"
+	actor := "ip:203.0.113.22"
+	const key = "stale-in-progress"
+	hash := idempotencyRequestHash(request, []byte(`{"nonce":"a"}`))
+
+	claimed, err := application.claimIdempotencyKey(
+		t.Context(), actor, key, request.Method, idempotencyRequestURI(request), hash,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !claimed {
+		t.Fatal("initial stale-key fixture was not claimed")
+	}
+	if _, err := application.db.ExecContext(t.Context(), `
+		UPDATE idempotency_keys SET created_at = ? WHERE actor = ? AND key = ?`,
+		time.Now().Add(-idempotencyInProgressTimeout-time.Second).Format(apiTimestampLayout),
+		actor, key,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	reclaimed, err := application.claimIdempotencyKey(
+		t.Context(), actor, key, request.Method, idempotencyRequestURI(request), hash,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reclaimed {
+		t.Fatal("stale in-progress key was not reclaimed")
+	}
+}
+
 func TestIdempotencyURIRedactsAPIKey(t *testing.T) {
 	application := newTestApp(t)
 	const apiKey = "contract-api-secret"
@@ -431,6 +536,36 @@ func TestIdempotencyURIRedactsAPIKey(t *testing.T) {
 	}
 	if got := parsed.Query().Get("api_key"); got != "[REDACTED]" {
 		t.Fatalf("redacted api_key = %q, URI = %s", got, storedURI)
+	}
+}
+
+func TestHAIdempotencyHashIncludesRequestBody(t *testing.T) {
+	application := newTestApp(t)
+	const apiKey = "ha-body-secret"
+	if _, err := application.db.ExecContext(t.Context(), `
+		INSERT INTO settings (key, value) VALUES ('ha_api_key', ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, apiKey); err != nil {
+		t.Fatal(err)
+	}
+
+	press := func(body string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost,
+			"/api/ha/button/1?api_key="+url.QueryEscape(apiKey), strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Idempotency-Key", "ha-body-key")
+		return performRequest(application, request, nil)
+	}
+
+	first := press(`{"source":"first"}`)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first HA idempotent request status = %d, body = %s",
+			first.Code, first.Body.String())
+	}
+	reused := press(`{"source":"second"}`)
+	assertAPIError(t, reused, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	if count := tableCount(t, application, "records"); count != 1 {
+		t.Fatalf("HA records after reused key = %d, want 1", count)
 	}
 }
 

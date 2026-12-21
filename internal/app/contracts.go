@@ -14,13 +14,15 @@ import (
 )
 
 const (
-	jsonBodyLimit             int64 = 2 << 20
-	defaultPageSize                 = 50
-	maxPageSize                     = 200
-	apiTimestampLayout              = "2006-01-02 15:04:05"
-	apiDateLayout                   = "2006-01-02"
-	idempotencyRetention            = 30 * 24 * time.Hour
-	idempotencyResponseHeader       = "X-Idempotency-Replayed"
+	jsonBodyLimit                int64 = 2 << 20
+	defaultPageSize                    = 50
+	maxPageSize                        = 200
+	apiTimestampLayout                 = "2006-01-02 15:04:05"
+	apiDateLayout                      = "2006-01-02"
+	idempotencyRetention               = 30 * 24 * time.Hour
+	idempotencyInProgressTimeout       = 5 * time.Minute
+	idempotencyFinalizeTimeout         = 5 * time.Second
+	idempotencyResponseHeader          = "X-Idempotency-Replayed"
 )
 
 type apiErrorEnvelope struct {

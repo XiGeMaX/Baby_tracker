@@ -857,12 +857,6 @@ func (a *App) mcpCreateRecord(ctx context.Context, _ *mcp.CallToolRequest, input
 	}
 	recordType := strings.TrimSpace(input.Type)
 	subType := strings.TrimSpace(input.SubType)
-	if !validRecordType(recordType) {
-		return nil, mcpRecordOutput{}, fmt.Errorf("无效的记录类型 %q，可用类型为 feed、excrete、symptom、supplement", recordType)
-	}
-	if subType == "" {
-		return nil, mcpRecordOutput{}, fmt.Errorf("sub_type 不能为空")
-	}
 	timestamp, err := normalizeMCPTimestamp(input.Timestamp)
 	if err != nil {
 		return nil, mcpRecordOutput{}, err
@@ -870,7 +864,7 @@ func (a *App) mcpCreateRecord(ctx context.Context, _ *mcp.CallToolRequest, input
 	if _, err := a.validateMCPTimestampAccess(ctx, timestamp); err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
-	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(ctx, sourceBabyID, recordCreateValues{
+	values := recordCreateValues{
 		Type:        recordType,
 		SubType:     subType,
 		Amount:      nullableFloatPointer(input.Amount),
@@ -881,7 +875,17 @@ func (a *App) mcpCreateRecord(ctx context.Context, _ *mcp.CallToolRequest, input
 		Note:        strings.TrimSpace(input.Note),
 		Timestamp:   timestamp,
 		FoodUnit:    strings.TrimSpace(input.FoodUnit),
-	})
+	}
+	if err := validateRecordState(
+		values.Type,
+		values.SubType,
+		asFloatPointer(values.Amount),
+		asIntPointer(values.Duration),
+		asFloatPointer(values.Temperature),
+	); err != nil {
+		return nil, mcpRecordOutput{}, err
+	}
+	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(ctx, sourceBabyID, values)
 	if err != nil {
 		return nil, mcpRecordOutput{}, fmt.Errorf("创建记录失败: %w", err)
 	}

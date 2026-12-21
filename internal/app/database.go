@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'user',
     status TEXT NOT NULL DEFAULT 'pending',
     session_version INTEGER NOT NULL DEFAULT 1,
+    is_primary_admin INTEGER NOT NULL DEFAULT 0,
+    elder_mode INTEGER NOT NULL DEFAULT 0,
+    elder_ui_scale INTEGER NOT NULL DEFAULT 100,
+    elder_text_scale INTEGER NOT NULL DEFAULT 100,
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE TABLE IF NOT EXISTS quick_buttons (
@@ -204,6 +208,10 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 		{"records", "baby_id", "INTEGER NOT NULL DEFAULT 1"},
 		{"weight_logs", "baby_id", "INTEGER NOT NULL DEFAULT 1"},
 		{"users", "session_version", "INTEGER NOT NULL DEFAULT 1"},
+		{"users", "is_primary_admin", "INTEGER NOT NULL DEFAULT 0"},
+		{"users", "elder_mode", "INTEGER NOT NULL DEFAULT 0"},
+		{"users", "elder_ui_scale", "INTEGER NOT NULL DEFAULT 100"},
+		{"users", "elder_text_scale", "INTEGER NOT NULL DEFAULT 100"},
 		{"records", "sync_group_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"vaccine_records", "sync_group_id", "INTEGER NOT NULL DEFAULT 0"},
 	} {
@@ -347,6 +355,46 @@ func (a *App) initDatabase(ctx context.Context, newDatabase bool) error {
 		if err := a.rotateLegacyDefaultAdminPasswords(ctx); err != nil {
 			return err
 		}
+	}
+	if err := ensurePrimaryAdmin(ctx, a.db); err != nil {
+		return err
+	}
+	return nil
+}
+
+type sqlContextExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func ensurePrimaryAdmin(ctx context.Context, executor sqlContextExecutor) error {
+	var primaryID int64
+	err := executor.QueryRowContext(ctx, `
+		SELECT id
+		FROM users
+		WHERE role = 'admin' AND is_primary_admin = 1
+		ORDER BY id
+		LIMIT 1`).Scan(&primaryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = executor.QueryRowContext(ctx, `
+			SELECT id
+			FROM users
+			WHERE role = 'admin'
+			ORDER BY id
+			LIMIT 1`).Scan(&primaryID)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("select primary administrator: %w", err)
+	}
+	if _, err := executor.ExecContext(ctx, `
+		UPDATE users
+		SET is_primary_admin = CASE WHEN id = ? THEN 1 ELSE 0 END
+		WHERE is_primary_admin != CASE WHEN id = ? THEN 1 ELSE 0 END`,
+		primaryID, primaryID); err != nil {
+		return fmt.Errorf("normalize primary administrator: %w", err)
 	}
 	return nil
 }

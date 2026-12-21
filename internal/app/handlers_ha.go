@@ -323,6 +323,11 @@ func (a *App) haButtonPress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "未授权，请提供有效的 API 密钥")
 		return
 	}
+	rawBody, err := readJSONBody(w, r, true)
+	if err != nil {
+		writeRequestDecodeError(w, err)
+		return
+	}
 	id, ok := requirePathID(w, r)
 	if !ok {
 		return
@@ -347,7 +352,7 @@ func (a *App) haButtonPress(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	a.runIdempotentJSON(w, r, nil, func(target http.ResponseWriter) {
+	a.runIdempotentJSON(w, r, rawBody, func(target http.ResponseWriter) {
 		timestamp := nowTimestamp()
 		recordID, syncedBabyIDs, syncedRecordIDs, err := a.createRecordSynced(
 			r.Context(), babyID, recordCreateValues{
@@ -365,18 +370,7 @@ func (a *App) haButtonPress(w http.ResponseWriter, r *http.Request) {
 		}
 		a.addHALog(r.Context(), "HA快速记录", "record", recordID,
 			fmt.Sprintf("%s @ %s", button.Label, timestamp))
-		a.haMu.Lock()
-		a.haStates[id] = "on"
-		if timer := a.haTimers[id]; timer != nil {
-			timer.Stop()
-		}
-		a.haTimers[id] = time.AfterFunc(2*time.Second, func() {
-			a.haMu.Lock()
-			a.haStates[id] = "off"
-			delete(a.haTimers, id)
-			a.haMu.Unlock()
-		})
-		a.haMu.Unlock()
+		a.pressHAButtonState(id, 2*time.Second)
 		attributes := map[string]any{
 			"friendly_name": button.Label,
 			"icon":          "mdi:check-circle",
@@ -393,6 +387,36 @@ func (a *App) haButtonPress(w http.ResponseWriter, r *http.Request) {
 			"attributes": attributes,
 		})
 	})
+}
+
+func (a *App) pressHAButtonState(id int64, resetAfter time.Duration) uint64 {
+	a.haMu.Lock()
+	defer a.haMu.Unlock()
+
+	generation := a.haGens[id] + 1
+	a.haGens[id] = generation
+	a.haStates[id] = "on"
+	if timer := a.haTimers[id]; timer != nil {
+		timer.Stop()
+	}
+	a.haTimers[id] = time.AfterFunc(resetAfter, func() {
+		a.clearHAButtonState(id, generation)
+	})
+	return generation
+}
+
+func (a *App) clearHAButtonState(id int64, generation uint64) {
+	a.haMu.Lock()
+	defer a.haMu.Unlock()
+	if a.haGens[id] != generation {
+		return
+	}
+	a.haStates[id] = "off"
+	if timer := a.haTimers[id]; timer != nil {
+		timer.Stop()
+	}
+	delete(a.haTimers, id)
+	delete(a.haGens, id)
 }
 
 func haIcon(subType string) string {

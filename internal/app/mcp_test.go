@@ -129,6 +129,252 @@ func TestMCPRequiresEnabledSwitchAndAPIKey(t *testing.T) {
 	}
 }
 
+func TestMCPUserManagementProtectsPrimaryAdminAndRotatesPasswordSessions(t *testing.T) {
+	application := newTestApp(t)
+	setMCPPermissionForTest(t, application, mcpPermissionFull)
+	primary, err := application.queryOne(t.Context(),
+		"SELECT id, session_version, status FROM users WHERE username = 'admin'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	primaryID := userID(primary)
+
+	if _, _, err := application.mcpManageUsers(t.Context(), nil, mcpManageUsersInput{
+		Action: "reject",
+		UserID: primaryID,
+	}); err == nil || !strings.Contains(err.Error(), "管理员账号必须保持已批准状态") {
+		t.Fatalf("MCP reject primary admin error = %v", err)
+	}
+	var status string
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT status FROM users WHERE id = ?", primaryID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "approved" {
+		t.Fatalf("primary admin status after rejected MCP action = %q, want approved", status)
+	}
+
+	result, err := application.db.ExecContext(t.Context(), `
+		INSERT INTO users (username, password_hash, nickname, role, status)
+		VALUES ('secondary-admin', ?, '副管理员', 'admin', 'approved')`,
+		hashPassword("secondary-password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondaryID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := application.mcpManageUsers(t.Context(), nil, mcpManageUsersInput{
+		Action: "reject",
+		UserID: secondaryID,
+	}); err == nil || !strings.Contains(err.Error(), "管理员账号必须保持已批准状态") {
+		t.Fatalf("MCP reject secondary admin error = %v", err)
+	}
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT status FROM users WHERE id = ?", secondaryID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "approved" {
+		t.Fatalf("secondary admin status after rejected MCP action = %q, want approved", status)
+	}
+
+	beforeVersion := intValue(primary["session_version"])
+	if _, _, err := application.mcpManageUsers(t.Context(), nil, mcpManageUsersInput{
+		Action:   "rename",
+		UserID:   primaryID,
+		Username: strings.Repeat("a", maxUsernameLength+1),
+	}); err == nil || !strings.Contains(err.Error(), "64") {
+		t.Fatalf("MCP oversized rename error = %v", err)
+	}
+
+	const resetPassword = "  new-admin-password  "
+	if _, _, err := application.mcpManageUsers(t.Context(), nil, mcpManageUsersInput{
+		Action:      "reset_password",
+		UserID:      primaryID,
+		NewPassword: resetPassword,
+	}); err != nil {
+		t.Fatalf("MCP reset primary admin password: %v", err)
+	}
+	var afterVersion int64
+	var passwordHash string
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT session_version, password_hash FROM users WHERE id = ?", primaryID).Scan(&afterVersion, &passwordHash); err != nil {
+		t.Fatal(err)
+	}
+	if afterVersion <= int64(beforeVersion) {
+		t.Fatalf("session_version after MCP password reset = %d, want greater than %d",
+			afterVersion, beforeVersion)
+	}
+	if !checkPassword(passwordHash, resetPassword) {
+		t.Fatal("MCP password reset did not preserve leading and trailing spaces")
+	}
+}
+
+func TestMCPManageCountdownsUsesRESTValidation(t *testing.T) {
+	application := newTestApp(t)
+	setMCPPermissionForTest(t, application, mcpPermissionFull)
+	oversizedTitle := strings.Repeat("长", 201)
+
+	t.Run("add rejects oversized title", func(t *testing.T) {
+		if _, _, err := application.mcpManageCountdowns(t.Context(), nil, mcpManageCountdownsInput{
+			Action:     "add",
+			Title:      oversizedTitle,
+			TargetDate: "2027-01-01",
+		}); err == nil || !strings.Contains(err.Error(), "200") {
+			t.Fatalf("MCP oversized countdown title error = %v", err)
+		}
+		if count := tableCount(t, application, "countdown_events"); count != 0 {
+			t.Fatalf("countdown rows after rejected add = %d, want 0", count)
+		}
+	})
+
+	t.Run("update preserves existing title", func(t *testing.T) {
+		result, err := application.db.ExecContext(t.Context(), `
+			INSERT INTO countdown_events (baby_id, title, target_date, note)
+			VALUES (1, '原倒数日', '2027-01-01', '')`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := application.mcpManageCountdowns(t.Context(), nil, mcpManageCountdownsInput{
+			Action:      "update",
+			CountdownID: id,
+			Title:       oversizedTitle,
+			TargetDate:  "2027-02-01",
+		}); err == nil || !strings.Contains(err.Error(), "200") {
+			t.Fatalf("MCP oversized countdown update error = %v", err)
+		}
+		var title string
+		if err := application.db.QueryRowContext(t.Context(),
+			"SELECT title FROM countdown_events WHERE id = ?", id).Scan(&title); err != nil {
+			t.Fatal(err)
+		}
+		if title != "原倒数日" {
+			t.Fatalf("countdown title after rejected update = %q", title)
+		}
+	})
+}
+
+func TestMCPUpdateSettingsValidatesBeforeWriting(t *testing.T) {
+	application := newTestApp(t)
+	setMCPPermissionForTest(t, application, mcpPermissionFull)
+	if _, err := application.db.ExecContext(t.Context(), `
+		INSERT INTO settings (key, value) VALUES ('feeds_per_day', '8')
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := application.mcpUpdateSettings(t.Context(), nil, mcpUpdateSettingsInput{
+		Settings: []mcpSettingValue{
+			{Key: "feeds_per_day", Value: "10"},
+			{Key: "reminder_interval_min", Value: "5"},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "15-1440") {
+		t.Fatalf("invalid MCP settings batch error = %v", err)
+	}
+	settings, err := application.settingsMap(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := settings["feeds_per_day"]; got != "8" {
+		t.Fatalf("feeds_per_day after rejected batch = %q, want 8", got)
+	}
+
+	if _, _, err := application.mcpUpdateSettings(t.Context(), nil, mcpUpdateSettingsInput{
+		Settings: []mcpSettingValue{{Key: "ha_api_key", Value: "exposed"}},
+	}); err == nil || !strings.Contains(err.Error(), "不能通过 MCP 修改") {
+		t.Fatalf("sensitive MCP setting error = %v", err)
+	}
+
+	_, output, err := application.mcpUpdateSettings(t.Context(), nil, mcpUpdateSettingsInput{
+		Settings: []mcpSettingValue{
+			{Key: "feeds_per_day", Value: "10"},
+			{Key: "reminder_interval_min", Value: "120"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Settings["feeds_per_day"] != "10" ||
+		output.Settings["reminder_interval_min"] != "120" {
+		t.Fatalf("normalized settings output = %#v", output.Settings)
+	}
+}
+
+func TestMCPRecordAndQuickButtonWritesUseRESTValidation(t *testing.T) {
+	application := newTestApp(t)
+	setMCPPermissionForTest(t, application, mcpPermissionFull)
+	invalidSubType := "urine"
+
+	t.Run("create record", func(t *testing.T) {
+		if _, _, err := application.mcpCreateRecord(t.Context(), nil, mcpCreateRecordInput{
+			Type:      "feed",
+			SubType:   invalidSubType,
+			Timestamp: nowTimestamp(),
+		}); err == nil || !strings.Contains(err.Error(), "不属于记录类型") {
+			t.Fatalf("invalid MCP record error = %v", err)
+		}
+		if count := tableCount(t, application, "records"); count != 0 {
+			t.Fatalf("records after invalid MCP create = %d, want 0", count)
+		}
+	})
+
+	t.Run("update record", func(t *testing.T) {
+		result, err := application.db.ExecContext(t.Context(), `
+			INSERT INTO records (baby_id, type, sub_type, amount, timestamp)
+			VALUES (1, 'feed', 'formula', 60, ?)`, nowTimestamp())
+		if err != nil {
+			t.Fatal(err)
+		}
+		recordID, err := result.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := application.mcpManageRecords(t.Context(), nil, mcpManageRecordsInput{
+			Action:   "update",
+			RecordID: recordID,
+			SubType:  &invalidSubType,
+		}); err == nil || !strings.Contains(err.Error(), "不属于记录类型") {
+			t.Fatalf("invalid MCP record update error = %v", err)
+		}
+		var subType string
+		if err := application.db.QueryRowContext(t.Context(),
+			"SELECT sub_type FROM records WHERE id = ?", recordID).Scan(&subType); err != nil {
+			t.Fatal(err)
+		}
+		if subType != "formula" {
+			t.Fatalf("record subtype after rejected update = %q", subType)
+		}
+	})
+
+	t.Run("create quick button", func(t *testing.T) {
+		recordType := "feed"
+		subType := invalidSubType
+		label := "无效按钮"
+		if _, _, err := application.mcpManageQuickButtons(t.Context(), nil, mcpManageQuickButtonsInput{
+			Action:  "create",
+			Type:    &recordType,
+			SubType: &subType,
+			Label:   &label,
+		}); err == nil || !strings.Contains(err.Error(), "不属于记录类型") {
+			t.Fatalf("invalid MCP quick button error = %v", err)
+		}
+		var count int
+		if err := application.db.QueryRowContext(t.Context(), `
+			SELECT COUNT(*) FROM quick_buttons WHERE label = '无效按钮'`,
+		).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("invalid MCP quick buttons = %d, want 0", count)
+		}
+	})
+}
+
 func TestMCPRejectsCrossOriginRequests(t *testing.T) {
 	application := newTestApp(t)
 	application.mcp = application.newMCPHandler()

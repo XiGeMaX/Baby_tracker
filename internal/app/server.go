@@ -14,7 +14,7 @@ import (
 )
 
 // Bump when browser-loaded styles or scripts change so open clients fetch matching assets.
-const assetVersion = "2026-12-18.3"
+const assetVersion = "2026-12-21.1"
 
 func (a *App) basePathMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +57,16 @@ func (a *App) renderPage(w http.ResponseWriter, r *http.Request, page string, va
 	values["current_user"] = state.User
 	values["initial"] = userInitial(state.User)
 	values["asset_version"] = assetVersion
+	elderMode, elderUIScale, elderTextScale := normalizeElderMode(state.User)
+	if !elderMode {
+		elderUIScale = 100
+		elderTextScale = 100
+	}
+	values["elder_mode"] = elderMode
+	values["elder_ui_scale"] = elderUIScale
+	values["elder_text_scale"] = elderTextScale
+	values["elder_ui_ratio"] = percentRatio(elderUIScale)
+	values["elder_text_ratio"] = percentRatio(elderTextScale)
 	values["active_baby_id"] = state.ActiveBabyID
 	activeBabyColor := defaultBabyColor
 	if state.ActiveBabyID > 0 {

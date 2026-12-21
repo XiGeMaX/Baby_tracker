@@ -516,7 +516,7 @@ function recentRecordCard(r) {
     const detail = buildRecordDetail(r);
 
     return `
-    <div class="card flex items-center gap-3 py-3 px-4 fade-in">
+    <div class="card recent-record-card flex items-center gap-3 py-3 px-4 fade-in">
         <div class="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${bgMap[r.type] || bgMap.symptom}">
             <i data-lucide="${iconMap[r.type] || iconMap.symptom}" class="w-4 h-4 ${colorMap[r.type] || colorMap.symptom}"></i>
         </div>
@@ -529,11 +529,11 @@ function recentRecordCard(r) {
         </div>
         <div class="flex items-center gap-1 flex-shrink-0">
             <span class="font-mono text-xs text-text-muted">${formatTime(r.timestamp)}</span>
-            <button class="text-text-muted hover:text-amber-400 transition-colors p-1" onclick="openEditModal(${r.id}, onDashboardEditSaved)" title="编辑">
-                <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+            <button type="button" class="record-row-action text-text-muted hover:text-amber-400 transition-colors" onclick="openEditModal(${r.id}, onDashboardEditSaved)" aria-label="编辑记录" title="编辑">
+                <i data-lucide="pencil" class="w-3.5 h-3.5" aria-hidden="true"></i>
             </button>
-            <button class="text-text-muted hover:text-red-400 transition-colors p-1" onclick="deleteDashboardRecord(${r.id})" title="删除">
-                <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+            <button type="button" class="record-row-action text-text-muted hover:text-red-400 transition-colors" onclick="deleteDashboardRecord(${r.id})" aria-label="删除记录" title="删除">
+                <i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
             </button>
         </div>
     </div>`;

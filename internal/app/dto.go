@@ -58,12 +58,16 @@ func (b *flexibleBool) UnmarshalJSON(data []byte) error {
 }
 
 type userDTO struct {
-	ID        int64  `json:"id"`
-	Username  string `json:"username"`
-	Nickname  string `json:"nickname"`
-	Role      string `json:"role"`
-	Status    string `json:"status"`
-	CreatedAt string `json:"created_at"`
+	ID             int64  `json:"id"`
+	Username       string `json:"username"`
+	Nickname       string `json:"nickname"`
+	Role           string `json:"role"`
+	Status         string `json:"status"`
+	IsPrimaryAdmin bool   `json:"is_primary_admin"`
+	ElderMode      bool   `json:"elder_mode"`
+	ElderUIScale   int64  `json:"elder_ui_scale"`
+	ElderTextScale int64  `json:"elder_text_scale"`
+	CreatedAt      string `json:"created_at"`
 }
 
 type babyDTO struct {
@@ -442,28 +446,54 @@ func apiUserDTOFromMap(user map[string]any) userDTO {
 		return userDTO{}
 	}
 	return userDTO{
-		ID:        userID(user),
-		Username:  stringValue(user["username"]),
-		Nickname:  stringValue(user["nickname"]),
-		Role:      stringValue(user["role"]),
-		Status:    stringValue(user["status"]),
-		CreatedAt: stringValue(user["created_at"]),
+		ID:             userID(user),
+		Username:       stringValue(user["username"]),
+		Nickname:       stringValue(user["nickname"]),
+		Role:           stringValue(user["role"]),
+		Status:         stringValue(user["status"]),
+		IsPrimaryAdmin: intValue(user["is_primary_admin"]) == 1,
+		ElderMode:      intValue(user["elder_mode"]) == 1,
+		ElderUIScale:   elderUIScaleFromMap(user),
+		ElderTextScale: elderTextScaleFromMap(user),
+		CreatedAt:      stringValue(user["created_at"]),
 	}
 }
 
 func (a *App) userDTOByID(ctx context.Context, id int64) (userDTO, error) {
 	var value userDTO
+	var isPrimaryAdmin, elderMode int64
 	err := a.db.QueryRowContext(ctx, `
-		SELECT id, username, nickname, role, status, created_at
+		SELECT id, username, nickname, role, status, is_primary_admin, elder_mode,
+		       elder_ui_scale, elder_text_scale, created_at
 		FROM users WHERE id = ?`, id).Scan(
-		&value.ID, &value.Username, &value.Nickname, &value.Role,
-		&value.Status, &value.CreatedAt,
+		&value.ID, &value.Username, &value.Nickname, &value.Role, &value.Status,
+		&isPrimaryAdmin, &elderMode, &value.ElderUIScale, &value.ElderTextScale,
+		&value.CreatedAt,
 	)
+	value.IsPrimaryAdmin = isPrimaryAdmin == 1
+	value.ElderMode = elderMode == 1
 	return value, err
 }
 
 func (a *App) userByUsername(ctx context.Context, username string) (map[string]any, error) {
 	return a.queryOne(ctx,
-		`SELECT id, username, password_hash, nickname, role, status, session_version, created_at
+		`SELECT id, username, password_hash, nickname, role, status, session_version,
+		        is_primary_admin, elder_mode, elder_ui_scale, elder_text_scale, created_at
 		 FROM users WHERE username = ?`, username)
+}
+
+func elderUIScaleFromMap(user map[string]any) int64 {
+	scale := intValue(user["elder_ui_scale"])
+	if scale < elderUIMinScale || scale > elderUIMaxScale {
+		return 100
+	}
+	return scale
+}
+
+func elderTextScaleFromMap(user map[string]any) int64 {
+	scale := intValue(user["elder_text_scale"])
+	if scale < elderTextMinScale || scale > elderTextMaxScale {
+		return 100
+	}
+	return scale
 }

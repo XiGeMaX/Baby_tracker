@@ -966,7 +966,7 @@ func estimateMilk(baby *babyDTO, settings map[string]string) (map[string]any, er
 		if err != nil {
 			return nil, fmt.Errorf("invalid birth date: %w", err)
 		}
-		ageDays := int(today().Sub(birthDate).Hours() / 24)
+		ageDays := int(civilDaysBetween(birthDate, today()))
 		weight := baby.Weight
 		coefficientFor := func(age int, key, label string) (float64, string, string) {
 			coefficient := coefficients[key]

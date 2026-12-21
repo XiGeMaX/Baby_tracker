@@ -119,7 +119,7 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 		return nil, nil, "出生日期格式无效", nil
 	}
 	todayDate := today()
-	ageDays := int(todayDate.Sub(birth).Hours() / 24)
+	ageDays := int(civilDaysBetween(birth, todayDate))
 	ageMonths := float64(ageDays) / 30.44
 
 	recordRows, err := a.queryMaps(ctx,
@@ -308,7 +308,7 @@ func (a *App) vaccineScheduleData(ctx context.Context) ([]map[string]any, map[st
 	}
 	if nextUpcoming != nil {
 		if due, err := parseDate(stringValue(nextUpcoming["due_date"])); err == nil {
-			overview["next_days"] = int(due.Sub(todayDate).Hours() / 24)
+			overview["next_days"] = int(civilDaysBetween(todayDate, due))
 		}
 	}
 	return schedule, overview, "", nil
@@ -905,7 +905,7 @@ func (a *App) healthScheduleData(ctx context.Context) ([]map[string]any, map[str
 	}
 	if nextUpcoming != nil {
 		if due, err := parseDate(stringValue(nextUpcoming["due_date"])); err == nil {
-			overview["next_days"] = int(due.Sub(today()).Hours() / 24)
+			overview["next_days"] = int(civilDaysBetween(today(), due))
 		}
 	}
 	return schedule, overview, "", nil
@@ -1156,7 +1156,7 @@ func setCountdownDaysLeft(rows []countdownDTO) {
 		if err != nil {
 			rows[index].DaysLeft = nil
 		} else {
-			daysLeft := int64(target.Sub(todayDate).Hours() / 24)
+			daysLeft := civilDaysBetween(todayDate, target)
 			rows[index].DaysLeft = &daysLeft
 		}
 	}

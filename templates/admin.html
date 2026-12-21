@@ -3,7 +3,9 @@
 {% block title %}管理 - Baby Tracker{% endblock %}
 
 {% block content %}
-<div class="app-page admin-page fade-in">
+<div class="app-page admin-page fade-in" id="admin-page"
+     data-current-user-id="{{ current_user.id }}"
+     data-primary-admin="{% if current_user.is_primary_admin == 1 %}true{% else %}false{% endif %}">
     <div class="page-header flex items-center justify-between">
         <h1 class="page-title text-xl font-semibold">管理</h1>
         <div class="page-actions">
@@ -138,7 +140,7 @@
                             <span class="admin-details-title">用户管理</span>
                             <span class="text-xs px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30" id="pending-badge" style="display:none">待审批</span>
                         </span>
-                        <span class="admin-details-description">审批账号、修改登录名与重置密码</span>
+                        <span class="admin-details-description">审批账号、管理员权限、长辈模式与登录安全</span>
                     </span>
                 </span>
                 <i data-lucide="chevron-down" class="w-4 h-4 text-text-muted flex-shrink-0 admin-details-icon"></i>
@@ -570,6 +572,87 @@
         <div class="modal-actions">
             <button type="button" class="btn-secondary text-sm" onclick="closeBabyModal()">取消</button>
             <button type="button" class="btn-primary text-sm" onclick="saveBaby()">保存</button>
+        </div>
+    </div>
+</div>
+
+<!-- 长辈模式配置弹窗 -->
+<div id="elder-mode-modal" class="app-modal hidden items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="elder-mode-modal-title" aria-describedby="elder-mode-modal-description">
+    <div class="app-modal-panel elder-mode-modal-panel">
+        <div class="elder-mode-modal-header">
+            <div class="elder-mode-modal-heading">
+                <h3 id="elder-mode-modal-title" class="app-modal-title">长辈模式</h3>
+                <p id="elder-mode-modal-description" class="elder-mode-modal-description">
+                    为 <span id="elder-mode-user-name"></span>
+                    <span id="elder-mode-status-copy">开启后切换档位或自定义界面与文字大小</span>
+                </p>
+            </div>
+            <button id="elder-mode-toggle" type="button" class="admin-switch" role="switch" aria-checked="false"
+                    aria-label="为当前成员启用长辈模式" aria-controls="elder-mode-controls" onclick="toggleElderModeDraft()">
+                <i data-lucide="accessibility" class="admin-switch-icon" aria-hidden="true"></i>
+                <span class="admin-switch-thumb" aria-hidden="true"></span>
+            </button>
+        </div>
+
+        <fieldset id="elder-mode-controls" class="elder-mode-controls" disabled>
+            <legend class="field-label">预设档位</legend>
+            <div class="elder-preset-grid">
+                <label class="elder-preset-option">
+                    <input type="radio" name="elder-preset" value="gentle" data-elder-preset>
+                    <span class="elder-preset-control">
+                        <span class="elder-preset-name">轻量</span>
+                        <span class="elder-preset-metrics">界面 110% · 文字 125%</span>
+                    </span>
+                </label>
+                <label class="elder-preset-option">
+                    <input type="radio" name="elder-preset" value="comfortable" data-elder-preset>
+                    <span class="elder-preset-control">
+                        <span class="elder-preset-name">舒适</span>
+                        <span class="elder-preset-metrics">界面 120% · 文字 150%</span>
+                    </span>
+                </label>
+                <label class="elder-preset-option">
+                    <input type="radio" name="elder-preset" value="large" data-elder-preset>
+                    <span class="elder-preset-control">
+                        <span class="elder-preset-name">大字</span>
+                        <span class="elder-preset-metrics">界面 130% · 文字 180%</span>
+                    </span>
+                </label>
+            </div>
+
+            <div class="elder-scale-grid">
+                <label class="elder-scale-field" for="elder-ui-scale">
+                    <span class="elder-scale-heading">
+                        <span class="field-label">界面大小</span>
+                        <output id="elder-ui-output" for="elder-ui-scale">120%</output>
+                    </span>
+                    <input id="elder-ui-scale" class="elder-range" type="range" min="100" max="140" step="5" value="120"
+                           aria-describedby="elder-ui-help" oninput="updateElderModePreview()">
+                    <span id="elder-ui-help" class="elder-scale-help">放大按钮、间距和导航</span>
+                </label>
+                <label class="elder-scale-field" for="elder-text-scale">
+                    <span class="elder-scale-heading">
+                        <span class="field-label">文字大小</span>
+                        <output id="elder-text-output" for="elder-text-scale">150%</output>
+                    </span>
+                    <input id="elder-text-scale" class="elder-range" type="range" min="100" max="200" step="5" value="150"
+                           aria-describedby="elder-text-help" oninput="updateElderModePreview()">
+                    <span id="elder-text-help" class="elder-scale-help">放大正文与说明文字</span>
+                </label>
+            </div>
+
+            <div class="elder-preview" aria-live="polite">
+                <span class="elder-preview-icon" aria-hidden="true"><i data-lucide="eye"></i></span>
+                <div class="elder-preview-copy">
+                    <p id="elder-preview-title" class="elder-preview-title">宝宝今天已记录 6 次喂养</p>
+                    <p id="elder-preview-description" class="elder-preview-description">放大后，按钮、日期和说明文字会完整换行显示，无需悬停查看。</p>
+                </div>
+            </div>
+        </fieldset>
+
+        <div class="modal-actions">
+            <button type="button" class="btn-secondary text-sm" onclick="closeElderModeModal()">取消</button>
+            <button type="button" id="elder-mode-save" class="btn-primary text-sm" onclick="saveElderMode()">保存</button>
         </div>
     </div>
 </div>

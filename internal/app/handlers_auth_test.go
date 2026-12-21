@@ -117,6 +117,28 @@ func TestSuccessfulLoginKeepsIPFailureWindow(t *testing.T) {
 	assertAPIError(t, blocked, http.StatusTooManyRequests, "RATE_LIMITED")
 }
 
+func TestLoginRateLimitDoesNotBlockSameUserFromAnotherIP(t *testing.T) {
+	application := newTestApp(t)
+	const attackerIP = "203.0.113.10:40000"
+	const legitimateIP = "198.51.100.20:40001"
+
+	for attempt := 1; attempt <= loginMaxFailures; attempt++ {
+		response := attemptLoginFromAddress(t, application, attackerIP, "admin", "wrong-password")
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("failed login %d status = %d, body = %s",
+				attempt, response.Code, response.Body.String())
+		}
+	}
+	attacker := attemptLoginFromAddress(t, application, attackerIP, "admin", "admin123")
+	assertAPIError(t, attacker, http.StatusTooManyRequests, "RATE_LIMITED")
+
+	legitimate := attemptLoginFromAddress(t, application, legitimateIP, "admin", "admin123")
+	if legitimate.Code != http.StatusOK {
+		t.Fatalf("legitimate login from another IP status = %d, body = %s",
+			legitimate.Code, legitimate.Body.String())
+	}
+}
+
 func TestPendingLoginDoesNotClearRateLimitFailures(t *testing.T) {
 	application := newTestApp(t)
 	if _, err := application.db.ExecContext(t.Context(), `
@@ -161,6 +183,21 @@ func TestUnknownUserLoginUsesGenericUnauthorizedResponse(t *testing.T) {
 		t.Fatalf("login errors differ: existing=%q missing=%q",
 			existingPayload.Error.Message, missingPayload.Error.Message)
 	}
+}
+
+func attemptLoginFromAddress(t *testing.T, application *App, remoteAddr, username, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	payload, err := json.Marshal(map[string]string{
+		"username": username,
+		"password": password,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(string(payload)))
+	request.Header.Set("Content-Type", "application/json")
+	request.RemoteAddr = remoteAddr
+	return performRequest(application, request, nil)
 }
 
 func TestSetupAdminPasswordAcceptsSixCharacters(t *testing.T) {

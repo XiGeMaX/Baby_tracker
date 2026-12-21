@@ -336,7 +336,7 @@
                 event.preventDefault();
                 items[items.length - 1]?.focus();
             } else if (event.key === 'Tab') {
-                closePopover();
+                closePopover({ restoreFocus: true });
             }
         });
         return menu;
@@ -490,7 +490,7 @@
                 event.preventDefault();
                 document.activeElement.click();
             } else if (event.key === 'Tab') {
-                closePopover();
+                closePopover({ restoreFocus: true });
             }
         });
         return menu;

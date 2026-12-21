@@ -1,4 +1,5 @@
-const CACHE_NAME = 'baby-tracker-v48';
+const CACHE_PREFIX = 'baby-tracker-';
+const CACHE_NAME = `${CACHE_PREFIX}v50`;
 const APP_BASE = new URL(self.registration.scope).pathname.replace(/\/+$/, '');
 const appUrl = path => `${APP_BASE}${path}`;
 const STATIC_ASSETS = [
@@ -35,7 +36,9 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
     event.waitUntil(
         caches.keys().then(keys =>
-            Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+            Promise.all(keys
+                .filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+                .map(key => caches.delete(key)))
         )
     );
     self.clients.claim();
@@ -44,11 +47,24 @@ self.addEventListener('activate', event => {
 // 请求策略：API 请求走网络，静态资源优先缓存
 self.addEventListener('fetch', event => {
     const url = new URL(event.request.url);
+    if (url.origin !== self.location.origin) return;
+
     // API 请求始终走网络
-    if (url.pathname.includes('/api/')) {
+    const apiPath = appUrl('/api');
+    const isApiRequest = url.pathname === apiPath || url.pathname.startsWith(`${apiPath}/`);
+    if (isApiRequest) {
         event.respondWith(
-            fetch(event.request).catch(() => new Response(JSON.stringify({ error: '离线' }), {
-                headers: { 'Content-Type': 'application/json' }
+            fetch(event.request).catch(() => new Response(JSON.stringify({
+                error: {
+                    code: 'SERVICE_UNAVAILABLE',
+                    message: '当前处于离线状态，请联网后重试'
+                }
+            }), {
+                status: 503,
+                headers: {
+                    'Content-Type': 'application/json; charset=utf-8',
+                    'Cache-Control': 'no-store'
+                }
             }))
         );
         return;

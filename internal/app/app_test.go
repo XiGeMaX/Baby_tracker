@@ -116,6 +116,26 @@ func TestExportAndBackupWork(t *testing.T) {
 	}
 }
 
+func TestBrowserSecurityHeaders(t *testing.T) {
+	application := newTestApp(t)
+	response := performRequest(application,
+		httptest.NewRequest(http.MethodGet, "/login", nil), nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("login page status = %d, body = %s", response.Code, response.Body.String())
+	}
+	wants := map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "no-referrer",
+		"Permissions-Policy":     "camera=(), geolocation=(), microphone=()",
+	}
+	for header, want := range wants {
+		if got := response.Header().Get(header); got != want {
+			t.Fatalf("%s = %q, want %q", header, got, want)
+		}
+	}
+}
+
 func TestSessionSecretPersistsWithPrivatePermissions(t *testing.T) {
 	dataDir := t.TempDir()
 	first, err := loadOrCreateSessionSecret(dataDir)
@@ -597,6 +617,73 @@ func TestBackupRestoreReplacesEmptyTablesAndRejectsInvalidColumns(t *testing.T) 
 	}
 }
 
+func TestBackupRestoreRejectsInconsistentDatabaseState(t *testing.T) {
+	tests := []struct {
+		name   string
+		tables map[string]backupTable
+	}{
+		{
+			name: "missing baby",
+			tables: map[string]backupTable{
+				"babies": {Columns: backupColumns["babies"], Rows: []map[string]any{}},
+			},
+		},
+		{
+			name: "missing approved administrator",
+			tables: map[string]backupTable{
+				"users": {Columns: backupColumns["users"], Rows: []map[string]any{}},
+			},
+		},
+		{
+			name: "dangling baby reference",
+			tables: map[string]backupTable{
+				"babies": {
+					Columns: []string{"id", "name", "gender", "birth_date", "weight"},
+					Rows: []map[string]any{{
+						"id": 7, "name": "孤立宝宝", "gender": "male",
+						"birth_date": "2025-01-01", "weight": 3.1,
+					}},
+				},
+				"records": {
+					Columns: []string{"id", "baby_id", "type", "sub_type", "timestamp"},
+					Rows: []map[string]any{{
+						"id": 2, "baby_id": 999, "type": "feed", "sub_type": "formula",
+						"timestamp": testNowTimestamp(),
+					}},
+				},
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			application := newTestApp(t)
+			cookie := loginAsAdmin(t, application)
+			if _, err := application.db.ExecContext(t.Context(), `
+				INSERT INTO records (baby_id, type, sub_type, amount, timestamp)
+				VALUES (1, 'feed', 'formula', 60, ?)`, testNowTimestamp()); err != nil {
+				t.Fatal(err)
+			}
+			raw := mustBackupJSON(t, backupPayload{
+				Version: currentBackupVersion,
+				Tables:  test.tables,
+			})
+			response := performRestore(application, cookie, raw)
+			assertAPIError(t, response, http.StatusBadRequest, "INVALID_REQUEST")
+
+			if count := tableCount(t, application, "babies"); count != 1 {
+				t.Fatalf("babies after rejected restore = %d, want 1", count)
+			}
+			if count := tableCount(t, application, "users"); count != 1 {
+				t.Fatalf("users after rejected restore = %d, want 1", count)
+			}
+			if count := tableCount(t, application, "records"); count != 1 {
+				t.Fatalf("records after rejected restore = %d, want 1", count)
+			}
+		})
+	}
+}
+
 func TestLegacyBackupRestoreRotatesSessionVersionAndRefreshesCookie(t *testing.T) {
 	application := newTestApp(t)
 	oldCookie := loginAsAdmin(t, application)
@@ -644,6 +731,14 @@ func TestLegacyBackupRestoreRotatesSessionVersionAndRefreshesCookie(t *testing.T
 	}
 	if sessionVersion <= 1 {
 		t.Fatalf("restored legacy session_version = %d, want a rotated value", sessionVersion)
+	}
+	var isPrimaryAdmin int
+	if err := application.db.QueryRowContext(t.Context(),
+		"SELECT is_primary_admin FROM users WHERE username = 'admin'").Scan(&isPrimaryAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if isPrimaryAdmin != 1 {
+		t.Fatalf("restored legacy administrator is_primary_admin = %d, want 1", isPrimaryAdmin)
 	}
 }
 

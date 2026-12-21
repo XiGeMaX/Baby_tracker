@@ -870,7 +870,9 @@ function renderHealthList() {
         const secondary = [item.location, isDone ? (item.completed_date ? '完成于 ' + item.completed_date : '') : item.due_date]
             .filter(Boolean).map(esc).join(' · ');
 
-        html += `<div class="growth-row growth-health-row" data-health-click data-label="${esc(item.label)}" data-status="${item.status}" data-due-date="${esc(item.due_date || '')}" data-completed-date="${esc(item.completed_date || '')}" data-note="${esc(item.note_text || '')}">
+        html += `<div class="growth-row growth-health-row" data-health-click role="button" tabindex="0"
+            aria-haspopup="dialog" aria-label="${isDone ? '编辑随访' : '安排随访'}：${esc(item.label)}"
+            data-label="${esc(item.label)}" data-status="${item.status}" data-due-date="${esc(item.due_date || '')}" data-completed-date="${esc(item.completed_date || '')}" data-note="${esc(item.note_text || '')}">
             <div class="flex items-center justify-between">
                 <div class="flex items-center gap-2 min-w-0">
                     <i data-lucide="${cfg.icon}" class="w-4 h-4 ${cfg.color} flex-shrink-0"></i>
@@ -899,6 +901,12 @@ function renderHealthList() {
             completedDate: el.dataset.completedDate,
             note: el.dataset.note,
         });
+    };
+    container.onkeydown = (e) => {
+        const el = e.target.closest('[data-health-click]');
+        if (!el || e.target !== el || e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        el.click();
     };
 }
 
@@ -1072,7 +1080,8 @@ function renderCountdownList() {
             daysText = '已过' + Math.abs(item.days_left) + '天';
             daysColor = 'text-text-muted';
         }
-        html += `<div class="growth-row growth-countdown-row flex items-center gap-4" data-countdown-click data-id="${item.id}">
+        html += `<div class="growth-row growth-countdown-row flex items-center gap-4" data-countdown-click role="button" tabindex="0"
+            aria-haspopup="dialog" aria-label="编辑倒数日：${esc(item.title)}" data-id="${item.id}">
             <div class="w-10 h-10 rounded-xl bg-accent/10 flex items-center justify-center flex-shrink-0">
                 <i data-lucide="calendar-heart" class="w-5 h-5 text-accent"></i>
             </div>
@@ -1092,6 +1101,12 @@ function renderCountdownList() {
         const id = parseInt(el.dataset.id);
         const item = countdownData.find(c => c.id === id);
         if (item) showCountdownModal(item);
+    };
+    container.onkeydown = (e) => {
+        const el = e.target.closest('[data-countdown-click]');
+        if (!el || e.target !== el || e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        el.click();
     };
 }
 
@@ -1568,11 +1583,11 @@ function renderRecords(records, vaccineData, healthData, countdownList, dateStr)
                 </div>
                 <div class="flex items-center gap-1 flex-shrink-0">
                     <span class="font-mono text-xs text-text-muted">${formatTime(r.timestamp)}</span>
-                    <button class="text-text-muted hover:text-amber-400 transition-colors p-1" onclick="openEditModal(${r.id}, onScheduleEditSaved)" title="编辑">
-                        <i data-lucide="pencil" class="w-3.5 h-3.5"></i>
+                    <button type="button" class="record-row-action text-text-muted hover:text-amber-400 transition-colors" onclick="openEditModal(${r.id}, onScheduleEditSaved)" aria-label="编辑记录" title="编辑">
+                        <i data-lucide="pencil" class="w-3.5 h-3.5" aria-hidden="true"></i>
                     </button>
-                    <button class="text-text-muted hover:text-red-400 transition-colors p-1" onclick="deleteRecord(${r.id})" title="删除">
-                        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                    <button type="button" class="record-row-action text-text-muted hover:text-red-400 transition-colors" onclick="deleteRecord(${r.id})" aria-label="删除记录" title="删除">
+                        <i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
                     </button>
                 </div>
             </div>`);

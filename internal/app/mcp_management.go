@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -266,7 +267,7 @@ func (a *App) mcpListCountdowns(ctx context.Context, _ *mcp.CallToolRequest, inp
 			row["days_left"] = nil
 			continue
 		}
-		row["days_left"] = int(target.Sub(todayDate).Hours() / 24)
+		row["days_left"] = int(civilDaysBetween(todayDate, target))
 	}
 	return nil, mcpCountdownsOutput{Countdowns: rows}, nil
 }
@@ -284,7 +285,7 @@ func (a *App) mcpGetSettings(ctx context.Context, _ *mcp.CallToolRequest, _ mcpE
 		return nil, mcpSettingsOutput{}, fmt.Errorf("加载设置失败: %w", err)
 	}
 	for key := range settings {
-		if isSensitiveSettingKey(key) || isMCPControlPlaneSetting(key) {
+		if !isAllowedMCPSettingKey(key) {
 			delete(settings, key)
 		}
 	}
@@ -298,6 +299,13 @@ func isMCPControlPlaneSetting(key string) bool {
 	default:
 		return false
 	}
+}
+
+func isAllowedMCPSettingKey(key string) bool {
+	key = strings.TrimSpace(key)
+	return adminSettingKeys[key] &&
+		!isSensitiveSettingKey(key) &&
+		!isMCPControlPlaneSetting(key)
 }
 
 type mcpStatsOutput struct {
@@ -339,7 +347,7 @@ func (a *App) mcpListUsers(ctx context.Context, _ *mcp.CallToolRequest, _ mcpEmp
 		return nil, mcpUsersOutput{}, err
 	}
 	users, err := a.queryMaps(ctx,
-		"SELECT id, username, nickname, role, status, created_at FROM users ORDER BY created_at DESC, id DESC")
+		"SELECT id, username, nickname, role, status, is_primary_admin, elder_mode, elder_ui_scale, elder_text_scale, created_at FROM users ORDER BY created_at DESC, id DESC")
 	if err != nil {
 		return nil, mcpUsersOutput{}, fmt.Errorf("加载用户失败: %w", err)
 	}
@@ -394,18 +402,16 @@ func (a *App) mcpAddGrowthLog(ctx context.Context, _ *mcp.CallToolRequest, input
 	if err != nil {
 		return nil, mcpGrowthLogOutput{}, err
 	}
-	recordedDate := strings.TrimSpace(input.RecordedDate)
-	if recordedDate == "" {
-		return nil, mcpGrowthLogOutput{}, fmt.Errorf("recorded_date 不能为空")
-	}
-	recordedDate, err = normalizeMCPDate(recordedDate)
+	values, err := normalizeGrowthInput(growthCreateInput{
+		Weight:       input.Weight,
+		Height:       input.Height,
+		RecordedDate: input.RecordedDate,
+		Note:         input.Note,
+	})
 	if err != nil {
 		return nil, mcpGrowthLogOutput{}, err
 	}
-	if _, err := a.validateMCPDateAccess(ctx, recordedDate); err != nil {
-		return nil, mcpGrowthLogOutput{}, err
-	}
-	if err := validateGrowthValues(input.Weight, input.Height); err != nil {
+	if _, err := a.validateMCPDateAccess(ctx, values.RecordedDate); err != nil {
 		return nil, mcpGrowthLogOutput{}, err
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
@@ -416,8 +422,8 @@ func (a *App) mcpAddGrowthLog(ctx context.Context, _ *mcp.CallToolRequest, input
 	result, err := tx.ExecContext(ctx,
 		"INSERT INTO weight_logs (baby_id, weight, height, recorded_date, note) VALUES (?, ?, ?, ?, ?)",
 		babyID,
-		nullableFloatPointer(input.Weight), nullableFloatPointer(input.Height),
-		recordedDate, strings.TrimSpace(input.Note))
+		nullableFloatPointer(values.Weight), nullableFloatPointer(values.Height),
+		values.RecordedDate, values.Note)
 	if err == nil {
 		err = updateBabyWeightFromLatest(ctx, tx, babyID)
 	}
@@ -434,21 +440,14 @@ func (a *App) mcpAddGrowthLog(ctx context.Context, _ *mcp.CallToolRequest, input
 		return nil, mcpGrowthLogOutput{}, fmt.Errorf("成长记录已创建但加载详情失败: %w", err)
 	}
 	a.addLog(ctx, mcpServiceActor(), "MCP记录成长数据", "growth_log", id,
-		growthLogLabel(pointerFloat(input.Weight), input.Weight != nil, pointerFloat(input.Height), input.Height != nil, recordedDate))
+		growthLogLabel(
+			pointerFloat(values.Weight),
+			values.Weight != nil,
+			pointerFloat(values.Height),
+			values.Height != nil,
+			values.RecordedDate,
+		))
 	return nil, mcpGrowthLogOutput{Message: "成长记录已创建", Log: log}, nil
-}
-
-func validateGrowthValues(weight, height *float64) error {
-	if weight == nil && height == nil {
-		return fmt.Errorf("weight 和 height 至少填写一项")
-	}
-	if weight != nil && (*weight < minGrowthWeight || *weight > maxGrowthWeight) {
-		return fmt.Errorf("体重需在 %s-%s 之间", formatNumber(minGrowthWeight), formatNumber(maxGrowthWeight))
-	}
-	if height != nil && (*height < minGrowthHeight || *height > maxGrowthHeight) {
-		return fmt.Errorf("身高需在 %s-%s 之间", formatNumber(minGrowthHeight), formatNumber(maxGrowthHeight))
-	}
-	return nil
 }
 
 func pointerFloat(value *float64) float64 {
@@ -474,33 +473,35 @@ func (a *App) mcpRecordVaccine(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
-	name := strings.TrimSpace(input.VaccineName)
-	date := strings.TrimSpace(input.VaccinatedDate)
-	if name == "" || input.DoseIndex <= 0 || date == "" {
-		return nil, mcpRecordOutput{}, fmt.Errorf("vaccine_name、dose_index 和 vaccinated_date 不能为空")
-	}
-	date, err = normalizeMCPDate(date)
+	normalized, err := normalizeVaccineRecordInput(vaccineRecordInput{
+		VaccineName:    input.VaccineName,
+		DoseIndex:      int64(input.DoseIndex),
+		VaccinatedDate: input.VaccinatedDate,
+		Note:           input.Note,
+	})
 	if err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
-	if _, err := a.validateMCPDateAccess(ctx, date); err != nil {
+	if _, err := a.validateMCPDateAccess(ctx, normalized.VaccinatedDate); err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
 	recordID, syncedBabyIDs, syncedRecordIDs, err := a.createVaccineRecordSynced(
-		ctx, babyID, name, input.DoseIndex, date, strings.TrimSpace(input.Note),
+		ctx, babyID, normalized.VaccineName, int(normalized.DoseIndex),
+		normalized.VaccinatedDate, normalized.Note,
 	)
 	if err != nil {
 		return nil, mcpRecordOutput{}, fmt.Errorf("记录疫苗失败: %w", err)
 	}
-	detail := fmt.Sprintf("%s第%d剂 @ %s", name, input.DoseIndex, date)
+	detail := fmt.Sprintf("%s第%d剂 @ %s",
+		normalized.VaccineName, normalized.DoseIndex, normalized.VaccinatedDate)
 	a.addLog(ctx, mcpServiceActor(), "MCP记录疫苗", "vaccine", 0, detail)
 	record := map[string]any{
 		"id":              recordID,
 		"baby_id":         babyID,
-		"vaccine_name":    name,
-		"dose_index":      input.DoseIndex,
-		"vaccinated_date": date,
-		"note":            strings.TrimSpace(input.Note),
+		"vaccine_name":    normalized.VaccineName,
+		"dose_index":      normalized.DoseIndex,
+		"vaccinated_date": normalized.VaccinatedDate,
+		"note":            normalized.Note,
 	}
 	return nil, mcpRecordOutput{
 		Message:         "疫苗记录已保存",
@@ -525,32 +526,29 @@ func (a *App) mcpRecordHealthFollowup(ctx context.Context, _ *mcp.CallToolReques
 	if err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
-	label := strings.TrimSpace(input.Label)
-	date := strings.TrimSpace(input.CompletedDate)
-	if label == "" {
-		return nil, mcpRecordOutput{}, fmt.Errorf("label 不能为空")
-	}
-	if date == "" {
-		date = today().Format("2006-01-02")
-	}
-	date, err = normalizeMCPDate(date)
+	normalized, err := normalizeHealthRecordInput(healthRecordInput{
+		Label:         input.Label,
+		CompletedDate: input.CompletedDate,
+		Note:          input.Note,
+	})
 	if err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
-	if _, err := a.validateMCPDateAccess(ctx, date); err != nil {
+	if _, err := a.validateMCPDateAccess(ctx, normalized.CompletedDate); err != nil {
 		return nil, mcpRecordOutput{}, err
 	}
 	if _, err := a.db.ExecContext(ctx,
 		"INSERT OR REPLACE INTO health_followup_records (baby_id, label, completed_date, note) VALUES (?, ?, ?, ?)",
-		babyID, label, date, strings.TrimSpace(input.Note)); err != nil {
+		babyID, normalized.Label, normalized.CompletedDate, normalized.Note); err != nil {
 		return nil, mcpRecordOutput{}, fmt.Errorf("记录健康随访失败: %w", err)
 	}
-	a.addLog(ctx, mcpServiceActor(), "MCP记录健康随访", "health", 0, label+" @ "+date)
+	a.addLog(ctx, mcpServiceActor(), "MCP记录健康随访", "health", 0,
+		normalized.Label+" @ "+normalized.CompletedDate)
 	return nil, mcpRecordOutput{Message: "健康随访已记录", Record: map[string]any{
 		"baby_id":        babyID,
-		"label":          label,
-		"completed_date": date,
-		"note":           strings.TrimSpace(input.Note),
+		"label":          normalized.Label,
+		"completed_date": normalized.CompletedDate,
+		"note":           normalized.Note,
 	}}, nil
 }
 
@@ -615,8 +613,8 @@ func (a *App) mcpUpdateBaby(ctx context.Context, _ *mcp.CallToolRequest, input m
 		args = append(args, birthDate)
 	}
 	if input.Weight != nil {
-		if *input.Weight <= 0 || *input.Weight > maxGrowthWeight {
-			return nil, mcpBabyUpdateOutput{}, fmt.Errorf("weight 必须是有效正数")
+		if err := validateFinite(*input.Weight, "weight", minBabyWeight, maxBabyWeight); err != nil {
+			return nil, mcpBabyUpdateOutput{}, err
 		}
 		updates = append(updates, "weight = ?")
 		args = append(args, *input.Weight)
@@ -710,65 +708,83 @@ func (a *App) mcpManageRecords(ctx context.Context, _ *mcp.CallToolRequest, inpu
 			fmt.Sprintf("%s/%s", stringValue(existing["type"]), stringValue(existing["sub_type"])))
 		return nil, mcpMutationOutput{Message: "记录已删除"}, nil
 	case "update":
-		fields := make([]string, 0, 10)
-		args := make([]any, 0, 11)
+		values := recordCreateValues{
+			Type:        stringValue(existing["type"]),
+			SubType:     stringValue(existing["sub_type"]),
+			Amount:      existing["amount"],
+			Duration:    existing["duration"],
+			Color:       stringValue(existing["color"]),
+			Consistency: stringValue(existing["consistency"]),
+			Temperature: existing["temperature"],
+			Note:        stringValue(existing["note"]),
+			Timestamp:   stringValue(existing["timestamp"]),
+			FoodUnit:    stringValue(existing["food_unit"]),
+		}
+		updatedFields := 0
 		if input.Type != nil {
-			recordType := strings.TrimSpace(*input.Type)
-			if !validRecordType(recordType) {
-				return nil, mcpMutationOutput{}, fmt.Errorf("无效的记录类型")
-			}
-			fields = append(fields, "type = ?")
-			args = append(args, recordType)
+			values.Type = strings.TrimSpace(*input.Type)
+			updatedFields++
 		}
 		if input.SubType != nil {
-			subType := strings.TrimSpace(*input.SubType)
-			if subType == "" {
-				return nil, mcpMutationOutput{}, fmt.Errorf("sub_type 不能为空")
-			}
-			fields = append(fields, "sub_type = ?")
-			args = append(args, subType)
+			values.SubType = strings.TrimSpace(*input.SubType)
+			updatedFields++
 		}
 		if input.Amount != nil {
-			fields = append(fields, "amount = ?")
-			args = append(args, *input.Amount)
+			values.Amount = *input.Amount
+			updatedFields++
 		}
 		if input.Duration != nil {
-			fields = append(fields, "duration = ?")
-			args = append(args, *input.Duration)
+			values.Duration = *input.Duration
+			updatedFields++
 		}
 		if input.Color != nil {
-			fields = append(fields, "color = ?")
-			args = append(args, strings.TrimSpace(*input.Color))
+			values.Color = strings.TrimSpace(*input.Color)
+			updatedFields++
 		}
 		if input.Consistency != nil {
-			fields = append(fields, "consistency = ?")
-			args = append(args, strings.TrimSpace(*input.Consistency))
+			values.Consistency = strings.TrimSpace(*input.Consistency)
+			updatedFields++
 		}
 		if input.Temperature != nil {
-			fields = append(fields, "temperature = ?")
-			args = append(args, *input.Temperature)
+			values.Temperature = *input.Temperature
+			updatedFields++
 		}
 		if input.Note != nil {
-			fields = append(fields, "note = ?")
-			args = append(args, strings.TrimSpace(*input.Note))
+			values.Note = strings.TrimSpace(*input.Note)
+			updatedFields++
 		}
 		if input.Timestamp != nil {
+			if strings.TrimSpace(*input.Timestamp) == "" {
+				return nil, mcpMutationOutput{}, fmt.Errorf("timestamp 不能为空")
+			}
 			timestamp, err := normalizeMCPTimestamp(*input.Timestamp)
 			if err != nil {
 				return nil, mcpMutationOutput{}, err
 			}
-			fields = append(fields, "timestamp = ?")
-			args = append(args, timestamp)
+			if _, err := a.validateMCPTimestampAccess(ctx, timestamp); err != nil {
+				return nil, mcpMutationOutput{}, err
+			}
+			values.Timestamp = timestamp
+			updatedFields++
 		}
 		if input.FoodUnit != nil {
-			fields = append(fields, "food_unit = ?")
-			args = append(args, strings.TrimSpace(*input.FoodUnit))
+			values.FoodUnit = strings.TrimSpace(*input.FoodUnit)
+			updatedFields++
 		}
-		if len(fields) == 0 {
+		if updatedFields == 0 {
 			return nil, mcpMutationOutput{Message: "没有可更新的字段", Record: existing}, nil
 		}
-		if _, err := a.updateRecordFieldsSynced(
-			ctx, input.RecordID, babyID, stringValue(existing["type"]), fields, args,
+		if err := validateRecordState(
+			values.Type,
+			values.SubType,
+			asFloatPointer(values.Amount),
+			asIntPointer(values.Duration),
+			asFloatPointer(values.Temperature),
+		); err != nil {
+			return nil, mcpMutationOutput{}, err
+		}
+		if _, err := a.updateRecordSynced(
+			ctx, input.RecordID, babyID, stringValue(existing["type"]), values,
 		); err != nil {
 			if isNoRows(err) {
 				return nil, mcpMutationOutput{}, fmt.Errorf("记录不存在")
@@ -816,12 +832,14 @@ func (a *App) mcpManageQuickButtons(ctx context.Context, _ *mcp.CallToolRequest,
 		recordType := pointerString(input.Type)
 		subType := pointerString(input.SubType)
 		label := pointerString(input.Label)
-		if !validRecordType(recordType) || strings.TrimSpace(subType) == "" || strings.TrimSpace(label) == "" {
-			return nil, mcpQuickButtonOutput{}, fmt.Errorf("create 需要有效的 type、sub_type 和 label")
-		}
-		sortOrder := 0
+		sortOrder := int64(0)
+		var sortOrderPointer *int64
 		if input.SortOrder != nil {
-			sortOrder = *input.SortOrder
+			sortOrder = int64(*input.SortOrder)
+			sortOrderPointer = &sortOrder
+		}
+		if err := validateQuickButtonState(recordType, subType, label, input.Amount, sortOrderPointer); err != nil {
+			return nil, mcpQuickButtonOutput{}, err
 		}
 		amount := pointerFloat(input.Amount)
 		foodUnit := pointerString(input.FoodUnit)
@@ -860,39 +878,37 @@ func (a *App) mcpManageQuickButtons(ctx context.Context, _ *mcp.CallToolRequest,
 		if err != nil {
 			return nil, mcpQuickButtonOutput{}, fmt.Errorf("加载按钮失败: %w", err)
 		}
+		recordType := stringValue(existing["type"])
+		subType := stringValue(existing["sub_type"])
+		label := stringValue(existing["label"])
+		amount := floatValue(existing["amount"])
+		sortOrder := intValue(existing["sort_order"])
 		fields := make([]string, 0, 7)
 		args := make([]any, 0, 8)
 		if input.Type != nil {
-			recordType := strings.TrimSpace(*input.Type)
-			if !validRecordType(recordType) {
-				return nil, mcpQuickButtonOutput{}, fmt.Errorf("无效的记录类型")
-			}
+			recordType = strings.TrimSpace(*input.Type)
 			fields = append(fields, "type = ?")
 			args = append(args, recordType)
 		}
 		if input.SubType != nil {
-			subType := strings.TrimSpace(*input.SubType)
-			if subType == "" {
-				return nil, mcpQuickButtonOutput{}, fmt.Errorf("sub_type 不能为空")
-			}
+			subType = strings.TrimSpace(*input.SubType)
 			fields = append(fields, "sub_type = ?")
 			args = append(args, subType)
 		}
 		if input.Label != nil {
-			label := strings.TrimSpace(*input.Label)
-			if label == "" {
-				return nil, mcpQuickButtonOutput{}, fmt.Errorf("label 不能为空")
-			}
+			label = strings.TrimSpace(*input.Label)
 			fields = append(fields, "label = ?")
 			args = append(args, label)
 		}
 		if input.Amount != nil {
+			amount = *input.Amount
 			fields = append(fields, "amount = ?")
-			args = append(args, *input.Amount)
+			args = append(args, amount)
 		}
 		if input.SortOrder != nil {
+			sortOrder = int64(*input.SortOrder)
 			fields = append(fields, "sort_order = ?")
-			args = append(args, *input.SortOrder)
+			args = append(args, sortOrder)
 		}
 		if input.IsActive != nil {
 			fields = append(fields, "is_active = ?")
@@ -904,6 +920,9 @@ func (a *App) mcpManageQuickButtons(ctx context.Context, _ *mcp.CallToolRequest,
 		}
 		if len(fields) == 0 {
 			return nil, mcpQuickButtonOutput{Message: "没有可更新的字段", Button: existing}, nil
+		}
+		if err := validateQuickButtonState(recordType, subType, label, &amount, &sortOrder); err != nil {
+			return nil, mcpQuickButtonOutput{}, err
 		}
 		tx, err := a.db.BeginTx(ctx, nil)
 		if err != nil {
@@ -927,8 +946,16 @@ func (a *App) mcpManageQuickButtons(ctx context.Context, _ *mcp.CallToolRequest,
 		}
 		if err == nil {
 			args = append(args, input.ButtonID)
-			_, err = tx.ExecContext(ctx,
+			var result sql.Result
+			result, err = tx.ExecContext(ctx,
 				"UPDATE quick_buttons SET "+strings.Join(fields, ", ")+" WHERE id = ?", args...)
+			if err == nil {
+				if affected, affectedErr := result.RowsAffected(); affectedErr != nil {
+					err = affectedErr
+				} else if affected == 0 {
+					return nil, mcpQuickButtonOutput{}, fmt.Errorf("按钮不存在")
+				}
+			}
 		}
 		if err == nil {
 			err = tx.Commit()
@@ -946,18 +973,28 @@ func (a *App) mcpManageQuickButtons(ctx context.Context, _ *mcp.CallToolRequest,
 		if len(input.ButtonIDs) == 0 {
 			return nil, mcpQuickButtonOutput{}, fmt.Errorf("button_ids 不能为空")
 		}
+		seen := make(map[int64]bool, len(input.ButtonIDs))
+		for _, id := range input.ButtonIDs {
+			if id <= 0 || seen[id] {
+				return nil, mcpQuickButtonOutput{}, fmt.Errorf("button_ids 只能包含不重复的正整数")
+			}
+			seen[id] = true
+		}
 		tx, err := a.db.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, mcpQuickButtonOutput{}, fmt.Errorf("更新排序失败: %w", err)
 		}
 		defer tx.Rollback()
 		for index, id := range input.ButtonIDs {
-			if id <= 0 {
-				return nil, mcpQuickButtonOutput{}, fmt.Errorf("button_ids 只能包含正整数")
-			}
-			if _, err := tx.ExecContext(ctx,
-				"UPDATE quick_buttons SET sort_order = ? WHERE id = ?", index+1, id); err != nil {
+			result, err := tx.ExecContext(ctx,
+				"UPDATE quick_buttons SET sort_order = ? WHERE id = ?", index+1, id)
+			if err != nil {
 				return nil, mcpQuickButtonOutput{}, fmt.Errorf("更新排序失败: %w", err)
+			}
+			if affected, err := result.RowsAffected(); err != nil {
+				return nil, mcpQuickButtonOutput{}, fmt.Errorf("更新排序失败: %w", err)
+			} else if affected == 0 {
+				return nil, mcpQuickButtonOutput{}, fmt.Errorf("按钮不存在")
 			}
 		}
 		if err := tx.Commit(); err != nil {
@@ -981,8 +1018,14 @@ func (a *App) mcpManageQuickButtons(ctx context.Context, _ *mcp.CallToolRequest,
 			return nil, mcpQuickButtonOutput{}, fmt.Errorf("删除按钮失败: %w", err)
 		}
 		defer tx.Rollback()
-		if _, err := tx.ExecContext(ctx, "DELETE FROM quick_buttons WHERE id = ?", input.ButtonID); err != nil {
+		result, err := tx.ExecContext(ctx, "DELETE FROM quick_buttons WHERE id = ?", input.ButtonID)
+		if err != nil {
 			return nil, mcpQuickButtonOutput{}, fmt.Errorf("删除按钮失败: %w", err)
+		}
+		if affected, err := result.RowsAffected(); err != nil {
+			return nil, mcpQuickButtonOutput{}, fmt.Errorf("删除按钮失败: %w", err)
+		} else if affected == 0 {
+			return nil, mcpQuickButtonOutput{}, fmt.Errorf("按钮不存在")
 		}
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE quick_buttons SET sort_order = sort_order - 1 WHERE sort_order > ?",
@@ -1022,30 +1065,39 @@ func (a *App) mcpUpdateSettings(ctx context.Context, _ *mcp.CallToolRequest, inp
 	if len(input.Settings) == 0 {
 		return nil, mcpSettingsOutput{}, fmt.Errorf("settings 不能为空")
 	}
+	type normalizedSetting struct {
+		key   string
+		value string
+	}
+	normalized := make([]normalizedSetting, 0, len(input.Settings))
+	for _, setting := range input.Settings {
+		key := strings.TrimSpace(setting.Key)
+		if key == "" {
+			return nil, mcpSettingsOutput{}, fmt.Errorf("设置 key 不能为空")
+		}
+		if !isAllowedMCPSettingKey(key) {
+			return nil, mcpSettingsOutput{}, fmt.Errorf("设置 %s 不能通过 MCP 修改", key)
+		}
+		value, validationMessage := normalizeSettingValue(key, setting.Value)
+		if validationMessage != "" {
+			return nil, mcpSettingsOutput{}, fmt.Errorf("设置 %s 无效: %s", key, validationMessage)
+		}
+		normalized = append(normalized, normalizedSetting{key: key, value: value})
+	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, mcpSettingsOutput{}, fmt.Errorf("更新设置失败: %w", err)
 	}
 	defer tx.Rollback()
-	keys := make([]string, 0, len(input.Settings))
-	for _, setting := range input.Settings {
-		key := strings.TrimSpace(setting.Key)
-		if key == "" {
-			continue
-		}
-		if isMCPControlPlaneSetting(key) || isSensitiveSettingKey(key) {
-			return nil, mcpSettingsOutput{}, fmt.Errorf("设置 %s 不能通过 MCP 修改", key)
-		}
+	keys := make([]string, 0, len(normalized))
+	for _, setting := range normalized {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO settings (key, value) VALUES (?, ?)
 			 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now','localtime')`,
-			key, setting.Value); err != nil {
+			setting.key, setting.value); err != nil {
 			return nil, mcpSettingsOutput{}, fmt.Errorf("更新设置失败: %w", err)
 		}
-		keys = append(keys, key)
-	}
-	if len(keys) == 0 {
-		return nil, mcpSettingsOutput{}, fmt.Errorf("settings 不能为空")
+		keys = append(keys, setting.key)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, mcpSettingsOutput{}, fmt.Errorf("更新设置失败: %w", err)
@@ -1057,7 +1109,7 @@ func (a *App) mcpUpdateSettings(ctx context.Context, _ *mcp.CallToolRequest, inp
 		return nil, mcpSettingsOutput{}, fmt.Errorf("加载设置失败: %w", err)
 	}
 	for key := range settings {
-		if isSensitiveSettingKey(key) || isMCPControlPlaneSetting(key) {
+		if !isAllowedMCPSettingKey(key) {
 			delete(settings, key)
 		}
 	}
@@ -1116,33 +1168,28 @@ func (a *App) mcpManageGrowthLogs(ctx context.Context, _ *mcp.CallToolRequest, i
 	if action != "update" {
 		return nil, mcpGrowthLogOutput{}, fmt.Errorf("action 必须是 update 或 delete")
 	}
-	weight := existing["weight"]
-	height := existing["height"]
+	weight := asFloatPointer(existing["weight"])
+	height := asFloatPointer(existing["height"])
 	if input.Weight != nil {
-		if *input.Weight < minGrowthWeight || *input.Weight > maxGrowthWeight {
-			return nil, mcpGrowthLogOutput{}, fmt.Errorf("体重需在 %s-%s 之间", formatNumber(minGrowthWeight), formatNumber(maxGrowthWeight))
-		}
-		weight = *input.Weight
+		weight = input.Weight
 	}
 	if input.Height != nil {
-		if *input.Height < minGrowthHeight || *input.Height > maxGrowthHeight {
-			return nil, mcpGrowthLogOutput{}, fmt.Errorf("身高需在 %s-%s 之间", formatNumber(minGrowthHeight), formatNumber(maxGrowthHeight))
-		}
-		height = *input.Height
+		height = input.Height
 	}
-	if weight == nil && height == nil {
-		return nil, mcpGrowthLogOutput{}, fmt.Errorf("weight 和 height 至少保留一项")
+	values := growthValues{
+		Weight:       weight,
+		Height:       height,
+		RecordedDate: stringValue(existing["recorded_date"]),
+		Note:         strings.TrimSpace(stringValue(existing["note"])),
 	}
-	recordedDate := stringValue(existing["recorded_date"])
 	if input.RecordedDate != nil {
-		recordedDate = strings.TrimSpace(*input.RecordedDate)
-		if _, err := parseDate(recordedDate); err != nil {
-			return nil, mcpGrowthLogOutput{}, fmt.Errorf("recorded_date 格式无效")
-		}
+		values.RecordedDate = strings.TrimSpace(*input.RecordedDate)
 	}
-	note := stringValue(existing["note"])
 	if input.Note != nil {
-		note = strings.TrimSpace(*input.Note)
+		values.Note = strings.TrimSpace(*input.Note)
+	}
+	if err := validateGrowthState(values); err != nil {
+		return nil, mcpGrowthLogOutput{}, err
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1151,7 +1198,8 @@ func (a *App) mcpManageGrowthLogs(ctx context.Context, _ *mcp.CallToolRequest, i
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE weight_logs SET weight = ?, height = ?, recorded_date = ?, note = ? WHERE id = ? AND baby_id = ?",
-		weight, height, recordedDate, note, input.LogID, babyID); err != nil {
+		nullableFloatPointer(values.Weight), nullableFloatPointer(values.Height),
+		values.RecordedDate, values.Note, input.LogID, babyID); err != nil {
 		return nil, mcpGrowthLogOutput{}, fmt.Errorf("更新成长数据失败: %w", err)
 	}
 	if err := updateBabyWeightFromLatest(ctx, tx, babyID); err != nil {
@@ -1165,7 +1213,7 @@ func (a *App) mcpManageGrowthLogs(ctx context.Context, _ *mcp.CallToolRequest, i
 	if err != nil {
 		return nil, mcpGrowthLogOutput{}, fmt.Errorf("加载更新后的成长记录失败: %w", err)
 	}
-	a.addLog(ctx, mcpServiceActor(), "MCP编辑成长数据", "growth_log", input.LogID, recordedDate)
+	a.addLog(ctx, mcpServiceActor(), "MCP编辑成长数据", "growth_log", input.LogID, values.RecordedDate)
 	return nil, mcpGrowthLogOutput{Message: "成长记录已更新", Log: updated}, nil
 }
 
@@ -1196,8 +1244,8 @@ func (a *App) mcpManageVaccines(ctx context.Context, _ *mcp.CallToolRequest, inp
 	}
 	switch action {
 	case "delete_record":
-		if name == "" || input.DoseIndex <= 0 {
-			return nil, mcpMutationOutput{}, fmt.Errorf("vaccine_name 和 dose_index 不能为空")
+		if name == "" || input.DoseIndex <= 0 || input.DoseIndex > 100 {
+			return nil, mcpMutationOutput{}, fmt.Errorf("vaccine_name 和 dose_index 无效")
 		}
 		if _, err := a.deleteVaccineRecordSynced(ctx, babyID, name, int64(input.DoseIndex)); err != nil {
 			if isNoRows(err) {
@@ -1209,16 +1257,19 @@ func (a *App) mcpManageVaccines(ctx context.Context, _ *mcp.CallToolRequest, inp
 			fmt.Sprintf("%s第%d剂", name, input.DoseIndex))
 		return nil, mcpMutationOutput{Message: "疫苗记录已删除"}, nil
 	case "set_plan_date":
-		date := strings.TrimSpace(input.CustomDueDate)
-		if name == "" || input.DoseIndex <= 0 {
-			return nil, mcpMutationOutput{}, fmt.Errorf("vaccine_name 和 dose_index 不能为空")
+		plan, err := normalizeVaccinePlanInput(vaccinePlanInput{
+			VaccineName:   name,
+			DoseIndex:     int64(input.DoseIndex),
+			CustomDueDate: input.CustomDueDate,
+		})
+		if err != nil {
+			return nil, mcpMutationOutput{}, err
 		}
-		if _, err := parseDate(date); err != nil {
-			return nil, mcpMutationOutput{}, fmt.Errorf("custom_due_date 格式无效")
-		}
+		name = plan.VaccineName
+		date := plan.CustomDueDate
 		record, err := a.queryOne(ctx,
 			"SELECT id FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-			babyID, name, input.DoseIndex)
+			babyID, name, plan.DoseIndex)
 		if err != nil && !isNoRows(err) {
 			return nil, mcpMutationOutput{}, fmt.Errorf("加载疫苗记录失败: %w", err)
 		}
@@ -1227,28 +1278,28 @@ func (a *App) mcpManageVaccines(ctx context.Context, _ *mcp.CallToolRequest, inp
 		}
 		custom, err := a.queryOne(ctx,
 			"SELECT id FROM vaccine_custom_plans WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-			babyID, name, input.DoseIndex)
+			babyID, name, plan.DoseIndex)
 		if err != nil && !isNoRows(err) {
 			return nil, mcpMutationOutput{}, fmt.Errorf("加载自定义疫苗计划失败: %w", err)
 		}
 		if custom != nil {
 			_, err = a.db.ExecContext(ctx,
 				"UPDATE vaccine_custom_plans SET due_date = ? WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-				date, babyID, name, input.DoseIndex)
+				date, babyID, name, plan.DoseIndex)
 		} else {
 			_, err = a.db.ExecContext(ctx,
 				"INSERT OR REPLACE INTO vaccine_plan_overrides (baby_id, vaccine_name, dose_index, custom_due_date) VALUES (?, ?, ?, ?)",
-				babyID, name, input.DoseIndex, date)
+				babyID, name, plan.DoseIndex, date)
 		}
 		if err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("修改计划日期失败: %w", err)
 		}
 		a.addLog(ctx, mcpServiceActor(), "MCP修改疫苗计划", "vaccine", 0,
-			fmt.Sprintf("%s第%d剂 → %s", name, input.DoseIndex, date))
+			fmt.Sprintf("%s第%d剂 → %s", name, plan.DoseIndex, date))
 		return nil, mcpMutationOutput{Message: "疫苗计划日期已更新"}, nil
 	case "delete_plan":
-		if name == "" || input.DoseIndex <= 0 {
-			return nil, mcpMutationOutput{}, fmt.Errorf("vaccine_name 和 dose_index 不能为空")
+		if name == "" || input.DoseIndex <= 0 || input.DoseIndex > 100 {
+			return nil, mcpMutationOutput{}, fmt.Errorf("vaccine_name 和 dose_index 无效")
 		}
 		record, err := a.queryOne(ctx,
 			"SELECT id FROM vaccine_records WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
@@ -1281,9 +1332,22 @@ func (a *App) mcpManageVaccines(ctx context.Context, _ *mcp.CallToolRequest, inp
 			fmt.Sprintf("%s第%d剂", name, input.DoseIndex))
 		return nil, mcpMutationOutput{Message: "疫苗计划已删除"}, nil
 	case "add_custom_plan":
-		if name == "" || len(input.Doses) == 0 {
-			return nil, mcpMutationOutput{}, fmt.Errorf("add_custom_plan 需要 vaccine_name 和 doses")
+		doses := make([]vaccineCustomDoseInput, len(input.Doses))
+		for index, dose := range input.Doses {
+			doses[index] = vaccineCustomDoseInput{
+				DoseIndex: int64(dose.DoseIndex),
+				DueDate:   dose.DueDate,
+				Note:      dose.Note,
+			}
 		}
+		plan, err := normalizeVaccineCustomPlanInput(vaccineCustomPlanInput{
+			VaccineName: name,
+			Doses:       doses,
+		})
+		if err != nil {
+			return nil, mcpMutationOutput{}, err
+		}
+		name = plan.VaccineName
 		tx, err := a.db.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("添加疫苗计划失败: %w", err)
@@ -1291,24 +1355,17 @@ func (a *App) mcpManageVaccines(ctx context.Context, _ *mcp.CallToolRequest, inp
 		defer tx.Rollback()
 		todayString := today().Format("2006-01-02")
 		added := 0
-		for _, dose := range input.Doses {
-			doseIndex := dose.DoseIndex
-			if doseIndex <= 0 {
-				return nil, mcpMutationOutput{}, fmt.Errorf("doses.dose_index 必须是正整数")
-			}
-			dueDate := strings.TrimSpace(dose.DueDate)
-			if _, err := parseDate(dueDate); err != nil {
-				return nil, mcpMutationOutput{}, fmt.Errorf("doses.due_date 格式无效")
-			}
-			if dueDate == todayString {
+		for _, dose := range plan.Doses {
+			doseIndex := int(dose.DoseIndex)
+			if dose.DueDate == todayString {
 				_, _, _, err = a.insertVaccineSyncedTx(
-					ctx, tx, babyID, name, doseIndex, dueDate, strings.TrimSpace(dose.Note),
+					ctx, tx, babyID, name, doseIndex, dose.DueDate, dose.Note,
 				)
 			} else {
 				_, err = tx.ExecContext(ctx,
 					`INSERT OR REPLACE INTO vaccine_custom_plans
 					 (baby_id, vaccine_name, dose_index, due_date, note) VALUES (?, ?, ?, ?, ?)`,
-					babyID, name, doseIndex, dueDate, strings.TrimSpace(dose.Note))
+					babyID, name, doseIndex, dose.DueDate, dose.Note)
 			}
 			if err != nil {
 				return nil, mcpMutationOutput{}, fmt.Errorf("添加疫苗计划失败: %w", err)
@@ -1322,13 +1379,19 @@ func (a *App) mcpManageVaccines(ctx context.Context, _ *mcp.CallToolRequest, inp
 			fmt.Sprintf("%s %d剂", name, added))
 		return nil, mcpMutationOutput{Message: fmt.Sprintf("已添加 %d 剂", added)}, nil
 	case "delete_custom_plan":
-		if name == "" || input.DoseIndex <= 0 {
-			return nil, mcpMutationOutput{}, fmt.Errorf("vaccine_name 和 dose_index 不能为空")
+		if name == "" || input.DoseIndex <= 0 || input.DoseIndex > 100 {
+			return nil, mcpMutationOutput{}, fmt.Errorf("vaccine_name 和 dose_index 无效")
 		}
-		if _, err := a.db.ExecContext(ctx,
+		result, err := a.db.ExecContext(ctx,
 			"DELETE FROM vaccine_custom_plans WHERE baby_id = ? AND vaccine_name = ? AND dose_index = ?",
-			babyID, name, input.DoseIndex); err != nil {
+			babyID, name, input.DoseIndex)
+		if err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("删除自定义疫苗计划失败: %w", err)
+		}
+		if affected, err := result.RowsAffected(); err != nil {
+			return nil, mcpMutationOutput{}, fmt.Errorf("删除自定义疫苗计划失败: %w", err)
+		} else if affected == 0 {
+			return nil, mcpMutationOutput{}, fmt.Errorf("自定义疫苗计划不存在")
 		}
 		a.addLog(ctx, mcpServiceActor(), "MCP删除自定义疫苗计划", "vaccine", 0,
 			fmt.Sprintf("%s第%d剂", name, input.DoseIndex))
@@ -1359,23 +1422,33 @@ func (a *App) mcpManageHealth(ctx context.Context, _ *mcp.CallToolRequest, input
 	}
 	switch strings.ToLower(strings.TrimSpace(input.Action)) {
 	case "delete_record":
-		if _, err := a.db.ExecContext(ctx,
-			"DELETE FROM health_followup_records WHERE baby_id = ? AND label = ?", babyID, label); err != nil {
+		result, err := a.db.ExecContext(ctx,
+			"DELETE FROM health_followup_records WHERE baby_id = ? AND label = ?", babyID, label)
+		if err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("删除健康随访失败: %w", err)
+		}
+		if affected, err := result.RowsAffected(); err != nil {
+			return nil, mcpMutationOutput{}, fmt.Errorf("删除健康随访失败: %w", err)
+		} else if affected == 0 {
+			return nil, mcpMutationOutput{}, fmt.Errorf("健康随访记录不存在")
 		}
 		a.addLog(ctx, mcpServiceActor(), "MCP删除健康随访", "health", 0, label)
 		return nil, mcpMutationOutput{Message: "健康随访记录已删除"}, nil
 	case "set_plan_date":
-		date := strings.TrimSpace(input.CustomDueDate)
-		if _, err := parseDate(date); err != nil {
-			return nil, mcpMutationOutput{}, fmt.Errorf("custom_due_date 格式无效")
+		plan, err := normalizeHealthPlanInput(healthPlanInput{
+			Label:         label,
+			CustomDueDate: input.CustomDueDate,
+		})
+		if err != nil {
+			return nil, mcpMutationOutput{}, err
 		}
 		if _, err := a.db.ExecContext(ctx,
 			"INSERT OR REPLACE INTO health_followup_overrides (baby_id, label, custom_due_date) VALUES (?, ?, ?)",
-			babyID, label, date); err != nil {
+			babyID, plan.Label, plan.CustomDueDate); err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("修改健康随访计划失败: %w", err)
 		}
-		a.addLog(ctx, mcpServiceActor(), "MCP修改健康随访计划", "health", 0, label+" → "+date)
+		a.addLog(ctx, mcpServiceActor(), "MCP修改健康随访计划", "health", 0,
+			plan.Label+" → "+plan.CustomDueDate)
 		return nil, mcpMutationOutput{Message: "健康随访计划日期已更新"}, nil
 	default:
 		return nil, mcpMutationOutput{}, fmt.Errorf("action 必须是 delete_record 或 set_plan_date")
@@ -1401,47 +1474,52 @@ func (a *App) mcpManageCountdowns(ctx context.Context, _ *mcp.CallToolRequest, i
 	}
 	switch strings.ToLower(strings.TrimSpace(input.Action)) {
 	case "add":
-		title := strings.TrimSpace(input.Title)
-		targetDate := strings.TrimSpace(input.TargetDate)
-		if title == "" || targetDate == "" {
-			return nil, mcpMutationOutput{}, fmt.Errorf("title 和 target_date 不能为空")
-		}
-		if _, err := parseDate(targetDate); err != nil {
-			return nil, mcpMutationOutput{}, fmt.Errorf("target_date 格式无效")
+		values, err := normalizeCountdownInput(countdownCreateInput{
+			Title:      input.Title,
+			TargetDate: input.TargetDate,
+			Note:       input.Note,
+		})
+		if err != nil {
+			return nil, mcpMutationOutput{}, err
 		}
 		result, err := a.db.ExecContext(ctx,
 			"INSERT INTO countdown_events (baby_id, title, target_date, note) VALUES (?, ?, ?, ?)",
-			babyID, title, targetDate, strings.TrimSpace(input.Note))
+			babyID, values.Title, values.TargetDate, values.Note)
 		if err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("添加倒数日失败: %w", err)
 		}
 		id, _ := result.LastInsertId()
-		a.addLog(ctx, mcpServiceActor(), "MCP添加倒数日", "countdown", id, title+" → "+targetDate)
+		a.addLog(ctx, mcpServiceActor(), "MCP添加倒数日", "countdown", id, values.Title+" → "+values.TargetDate)
 		return nil, mcpMutationOutput{Message: "倒数日已添加", Record: map[string]any{
-			"id": id, "baby_id": babyID, "title": title, "target_date": targetDate, "note": strings.TrimSpace(input.Note),
+			"id": id, "baby_id": babyID, "title": values.Title, "target_date": values.TargetDate, "note": values.Note,
 		}}, nil
 	case "update":
 		if input.CountdownID <= 0 {
 			return nil, mcpMutationOutput{}, fmt.Errorf("countdown_id 必须是正整数")
 		}
-		title := strings.TrimSpace(input.Title)
-		targetDate := strings.TrimSpace(input.TargetDate)
-		if title == "" || targetDate == "" {
-			return nil, mcpMutationOutput{}, fmt.Errorf("title 和 target_date 不能为空")
-		}
-		if _, err := parseDate(targetDate); err != nil {
-			return nil, mcpMutationOutput{}, fmt.Errorf("target_date 格式无效")
+		values, err := normalizeCountdownInput(countdownCreateInput{
+			Title:      input.Title,
+			TargetDate: input.TargetDate,
+			Note:       input.Note,
+		})
+		if err != nil {
+			return nil, mcpMutationOutput{}, err
 		}
 		result, err := a.db.ExecContext(ctx,
 			"UPDATE countdown_events SET title = ?, target_date = ?, note = ? WHERE id = ? AND baby_id = ?",
-			title, targetDate, strings.TrimSpace(input.Note), input.CountdownID, babyID)
+			values.Title, values.TargetDate, values.Note, input.CountdownID, babyID)
 		if err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("更新倒数日失败: %w", err)
 		}
-		if affected, _ := result.RowsAffected(); affected == 0 {
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return nil, mcpMutationOutput{}, fmt.Errorf("更新倒数日失败: %w", err)
+		}
+		if affected == 0 {
 			return nil, mcpMutationOutput{}, fmt.Errorf("倒数日不存在")
 		}
-		a.addLog(ctx, mcpServiceActor(), "MCP修改倒数日", "countdown", input.CountdownID, title+" → "+targetDate)
+		a.addLog(ctx, mcpServiceActor(), "MCP修改倒数日", "countdown", input.CountdownID,
+			values.Title+" → "+values.TargetDate)
 		return nil, mcpMutationOutput{Message: "倒数日已更新"}, nil
 	case "delete":
 		if input.CountdownID <= 0 {
@@ -1452,7 +1530,11 @@ func (a *App) mcpManageCountdowns(ctx context.Context, _ *mcp.CallToolRequest, i
 		if err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("删除倒数日失败: %w", err)
 		}
-		if affected, _ := result.RowsAffected(); affected == 0 {
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return nil, mcpMutationOutput{}, fmt.Errorf("删除倒数日失败: %w", err)
+		}
+		if affected == 0 {
 			return nil, mcpMutationOutput{}, fmt.Errorf("倒数日不存在")
 		}
 		a.addLog(ctx, mcpServiceActor(), "MCP删除倒数日", "countdown", input.CountdownID, "")
@@ -1477,7 +1559,7 @@ func (a *App) mcpManageUsers(ctx context.Context, _ *mcp.CallToolRequest, input 
 		return nil, mcpMutationOutput{}, fmt.Errorf("user_id 必须是正整数")
 	}
 	user, err := a.queryOne(ctx,
-		"SELECT id, username, role, status FROM users WHERE id = ?", input.UserID)
+		"SELECT id, username, role, status, is_primary_admin FROM users WHERE id = ?", input.UserID)
 	if isNoRows(err) {
 		return nil, mcpMutationOutput{}, fmt.Errorf("用户不存在")
 	}
@@ -1495,6 +1577,9 @@ func (a *App) mcpManageUsers(ctx context.Context, _ *mcp.CallToolRequest, input 
 			"批准 "+stringValue(user["username"]))
 		return nil, mcpMutationOutput{Message: "用户已批准"}, nil
 	case "reject":
+		if stringValue(user["role"]) == "admin" {
+			return nil, mcpMutationOutput{}, fmt.Errorf("管理员账号必须保持已批准状态")
+		}
 		if _, err := a.db.ExecContext(ctx,
 			"UPDATE users SET status = 'rejected' WHERE id = ?", input.UserID); err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("拒绝用户失败: %w", err)
@@ -1514,8 +1599,12 @@ func (a *App) mcpManageUsers(ctx context.Context, _ *mcp.CallToolRequest, input 
 		return nil, mcpMutationOutput{Message: "用户已删除"}, nil
 	case "rename":
 		username := strings.TrimSpace(input.Username)
-		if len([]rune(username)) < 2 {
+		usernameLength := len([]rune(username))
+		if usernameLength < 2 {
 			return nil, mcpMutationOutput{}, fmt.Errorf("用户名至少 2 个字符")
+		}
+		if usernameLength > maxUsernameLength {
+			return nil, mcpMutationOutput{}, fmt.Errorf("用户名不能超过 %d 个字符", maxUsernameLength)
 		}
 		existing, err := a.queryOne(ctx,
 			"SELECT id FROM users WHERE username = ? AND id != ?", username, input.UserID)
@@ -1533,12 +1622,13 @@ func (a *App) mcpManageUsers(ctx context.Context, _ *mcp.CallToolRequest, input 
 			stringValue(user["username"])+" → "+username)
 		return nil, mcpMutationOutput{Message: "用户名已更新"}, nil
 	case "reset_password":
-		password := strings.TrimSpace(input.NewPassword)
+		password := input.NewPassword
 		if !isPasswordLengthValid(password) {
 			return nil, mcpMutationOutput{}, fmt.Errorf(passwordLengthError)
 		}
 		if _, err := a.db.ExecContext(ctx,
-			"UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(password), input.UserID); err != nil {
+			"UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?",
+			hashPassword(password), input.UserID); err != nil {
 			return nil, mcpMutationOutput{}, fmt.Errorf("重置密码失败: %w", err)
 		}
 		a.addLog(ctx, mcpServiceActor(), "MCP重置密码", "user", input.UserID,

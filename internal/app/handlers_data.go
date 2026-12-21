@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -25,13 +27,13 @@ type backupPayload struct {
 	Tables     map[string]backupTable `json:"tables"`
 }
 
-const currentBackupVersion = 5
+const currentBackupVersion = 6
 
 var backupColumns = map[string][]string{
 	"babies":                    {"id", "name", "gender", "birth_date", "weight", "is_premature", "color", "created_at"},
 	"records":                   {"id", "baby_id", "sync_group_id", "user_id", "type", "sub_type", "amount", "duration", "color", "consistency", "temperature", "note", "timestamp", "food_unit", "created_at"},
 	"settings":                  {"id", "key", "value", "updated_at"},
-	"users":                     {"id", "username", "password_hash", "nickname", "role", "status", "session_version", "created_at"},
+	"users":                     {"id", "username", "password_hash", "nickname", "role", "status", "session_version", "is_primary_admin", "elder_mode", "elder_ui_scale", "elder_text_scale", "created_at"},
 	"quick_buttons":             {"id", "type", "sub_type", "label", "amount", "sort_order", "is_active", "food_unit", "created_at"},
 	"weight_logs":               {"id", "baby_id", "weight", "height", "recorded_date", "note", "created_at"},
 	"vaccine_records":           {"id", "baby_id", "sync_group_id", "vaccine_name", "dose_index", "vaccinated_date", "note", "created_at"},
@@ -88,16 +90,16 @@ func (a *App) exportCSV(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = writer.Write([]string{
 			cellString(row["id"]),
-			stringValue(row["baby_name"]),
-			typ,
-			subType,
+			cellString(row["baby_name"]),
+			cellString(typ),
+			cellString(subType),
 			cellString(row["amount"]),
 			cellString(row["duration"]),
-			stringValue(row["color"]),
-			stringValue(row["consistency"]),
+			cellString(row["color"]),
+			cellString(row["consistency"]),
 			cellString(row["temperature"]),
-			stringValue(row["note"]),
-			stringValue(row["timestamp"]),
+			cellString(row["note"]),
+			cellString(row["timestamp"]),
 		})
 	}
 	writer.Flush()
@@ -345,6 +347,19 @@ func (a *App) backupRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		counts[table] = count
 	}
+	if err := ensurePrimaryAdmin(r.Context(), tx); err != nil {
+		writeError(w, http.StatusInternalServerError, "恢复主管理员状态失败")
+		return
+	}
+	if err := validateRestoredDatabase(r.Context(), tx); err != nil {
+		var consistencyErr backupConsistencyError
+		if errors.As(err, &consistencyErr) {
+			writeError(w, http.StatusBadRequest, consistencyErr.Error())
+		} else {
+			writeError(w, http.StatusInternalServerError, "校验恢复数据失败")
+		}
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		writeError(w, http.StatusInternalServerError, "恢复备份失败")
 		return
@@ -368,6 +383,97 @@ var babyScopedBackupTables = []string{
 	"health_followup_records",
 	"health_followup_overrides",
 	"countdown_events",
+}
+
+type backupConsistencyError struct {
+	message string
+}
+
+func (e backupConsistencyError) Error() string {
+	return e.message
+}
+
+func validateRestoredDatabase(ctx context.Context, tx *sql.Tx) error {
+	var babyCount int64
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM babies").Scan(&babyCount); err != nil {
+		return fmt.Errorf("count restored babies: %w", err)
+	}
+	if babyCount == 0 {
+		return backupConsistencyError{message: "备份至少需要保留一个宝宝"}
+	}
+
+	var approvedAdminCount int64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'approved'",
+	).Scan(&approvedAdminCount); err != nil {
+		return fmt.Errorf("count restored administrators: %w", err)
+	}
+	if approvedAdminCount == 0 {
+		return backupConsistencyError{message: "备份至少需要保留一个已批准的管理员"}
+	}
+
+	referenceChecks := []struct {
+		label string
+		query string
+	}{
+		{
+			label: "日常记录",
+			query: `SELECT COUNT(*) FROM records AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+		{
+			label: "成长记录",
+			query: `SELECT COUNT(*) FROM weight_logs AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+		{
+			label: "疫苗记录",
+			query: `SELECT COUNT(*) FROM vaccine_records AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+		{
+			label: "疫苗计划调整",
+			query: `SELECT COUNT(*) FROM vaccine_plan_overrides AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+		{
+			label: "已删除疫苗计划",
+			query: `SELECT COUNT(*) FROM vaccine_plan_deleted AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+		{
+			label: "自定义疫苗计划",
+			query: `SELECT COUNT(*) FROM vaccine_custom_plans AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+		{
+			label: "健康随访记录",
+			query: `SELECT COUNT(*) FROM health_followup_records AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+		{
+			label: "健康随访计划调整",
+			query: `SELECT COUNT(*) FROM health_followup_overrides AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+		{
+			label: "倒数日",
+			query: `SELECT COUNT(*) FROM countdown_events AS item
+				WHERE NOT EXISTS (SELECT 1 FROM babies WHERE babies.id = item.baby_id)`,
+		},
+	}
+	for _, check := range referenceChecks {
+		var invalidCount int64
+		if err := tx.QueryRowContext(ctx, check.query).Scan(&invalidCount); err != nil {
+			return fmt.Errorf("validate restored %s references: %w", check.label, err)
+		}
+		if invalidCount > 0 {
+			return backupConsistencyError{
+				message: fmt.Sprintf("备份中的%s引用了不存在的宝宝", check.label),
+			}
+		}
+	}
+	return nil
 }
 
 func backupVersionNumber(value any) (int, error) {
@@ -434,14 +540,36 @@ func cellString(value any) string {
 	}
 	switch typed := value.(type) {
 	case string:
-		return typed
+		return csvSafeText(typed)
 	case []byte:
-		return string(typed)
+		return csvSafeText(string(typed))
 	case float64:
 		return formatNumber(typed)
 	case float32:
 		return formatNumber(float64(typed))
-	default:
+	case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
 		return fmt.Sprint(typed)
+	default:
+		return csvSafeText(fmt.Sprint(typed))
+	}
+}
+
+func csvSafeText(value string) string {
+	if value == "" {
+		return ""
+	}
+	switch value[0] {
+	case '\t', '\r', '\n':
+		return "'" + value
+	}
+	trimmed := strings.TrimLeft(value, " \t\r\n")
+	if trimmed == "" {
+		return value
+	}
+	switch trimmed[0] {
+	case '=', '+', '-', '@':
+		return "'" + value
+	default:
+		return value
 	}
 }

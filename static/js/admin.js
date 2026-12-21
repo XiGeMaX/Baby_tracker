@@ -32,6 +32,15 @@ const SUB_TYPES = {
 };
 
 let _adminEventsInit = false;
+let _cachedUsers = [];
+let _elderDraftUserId = null;
+let _elderDraftEnabled = false;
+
+const ELDER_PRESETS = {
+    gentle: { ui: 110, text: 125, label: '轻量' },
+    comfortable: { ui: 120, text: 150, label: '舒适' },
+    large: { ui: 130, text: 180, label: '大字' },
+};
 
 function initAdmin() {
     Promise.all([
@@ -62,6 +71,10 @@ function initAdmin() {
             if (ownerPwBtn) showResetPasswordModal(parseInt(ownerPwBtn.dataset.adminId), ownerPwBtn.dataset.adminName);
             const renameBtn = e.target.closest('[data-rename-user]');
             if (renameBtn) showRenameUserModal(parseInt(renameBtn.dataset.renameUser), renameBtn.dataset.renameName);
+            const elderModeBtn = e.target.closest('[data-elder-user]');
+            if (elderModeBtn) showElderModeModal(Number(elderModeBtn.dataset.elderUser));
+            const roleBtn = e.target.closest('[data-change-role]');
+            if (roleBtn) changeUserRole(Number(roleBtn.dataset.userId), roleBtn.dataset.changeRole);
             const backupBeforeFullBtn = e.target.closest('[data-backup-before-full]');
             if (backupBeforeFullBtn) backupExport();
             const babyEditBtn = e.target.closest('[data-edit-baby]');
@@ -74,6 +87,8 @@ function initAdmin() {
         document.addEventListener('change', e => {
             const permissionInput = e.target.closest('[data-mcp-permission]');
             if (permissionInput) requestMcpPermissionChange(permissionInput.value);
+            const presetInput = e.target.closest('[data-elder-preset]');
+            if (presetInput) applyElderPreset(presetInput.value);
             if (e.target.closest('#sync-record-types, #sync-target-babies') && _syncSettings.enabled) {
                 const settings = selectedSyncSettings(true);
                 _syncSettings.record_types = settings.record_types;
@@ -97,7 +112,14 @@ document.addEventListener('DOMContentLoaded', initAdmin);
 // ── Users ────────────────────────────────────────────────
 async function loadUsers() {
     try {
-        const users = apiItems(await api('/api/users'));
+        const firstPage = await api('/api/users?pageSize=200');
+        const users = [...apiItems(firstPage)];
+        const totalPages = Math.max(1, Number(firstPage.pagination?.totalPages) || 1);
+        for (let page = 2; page <= totalPages; page++) {
+            const payload = await api(`/api/users?page=${page}&pageSize=200`);
+            users.push(...apiItems(payload));
+        }
+        _cachedUsers = users;
         renderUsers(users);
     } catch (e) {
         document.getElementById('users-list').innerHTML =
@@ -107,6 +129,9 @@ async function loadUsers() {
 
 function renderUsers(users) {
     const container = document.getElementById('users-list');
+    const adminPage = document.getElementById('admin-page');
+    const isPrimaryAdmin = adminPage?.dataset.primaryAdmin === 'true';
+    const currentUserId = Number(adminPage?.dataset.currentUserId);
     const pendingCount = users.filter(u => u.status === 'pending').length;
     const badge = document.getElementById('pending-badge');
 
@@ -131,6 +156,13 @@ function renderUsers(users) {
         const statusLabels = { approved: '已批准', pending: '待审批', rejected: '已拒绝' };
         const sc = statusColors[u.status] || statusColors.pending;
         const sl = statusLabels[u.status] || u.status;
+        const displayName = u.nickname || u.username || '未命名成员';
+        const roleBadge = u.is_primary_admin
+            ? '<span class="user-role-badge is-primary">主管理员</span>'
+            : (u.role === 'admin' ? '<span class="user-role-badge">管理员</span>' : '');
+        const elderBadge = u.elder_mode
+            ? `<span class="user-elder-badge" title="界面 ${Number(u.elder_ui_scale) || 100}%，文字 ${Number(u.elder_text_scale) || 100}%">长辈模式 · ${esc(elderPresetLabel(u))}</span>`
+            : '';
 
         let actions = '';
         if (u.status === 'pending') {
@@ -140,8 +172,36 @@ function renderUsers(users) {
         } else if (u.status === 'rejected') {
             actions = `<button type="button" class="btn-secondary user-action text-xs text-accent" onclick="approveUser(${u.id})">重新批准</button>`;
         }
+        actions += `
+            <button type="button" class="btn-secondary user-action user-action-feature text-xs"
+                    data-elder-user="${u.id}" aria-label="配置${esc(displayName)}的长辈模式">
+                <i data-lucide="accessibility" aria-hidden="true"></i>
+                <span>长辈模式</span>
+            </button>`;
+        if (isPrimaryAdmin && !u.is_primary_admin) {
+            if (u.role === 'admin') {
+                actions += `
+                    <button type="button" class="btn-secondary user-action user-action-feature text-xs"
+                            data-change-role="user" data-user-id="${u.id}"
+                            aria-label="取消${esc(displayName)}的管理员权限">
+                        <i data-lucide="shield-minus" aria-hidden="true"></i>
+                        <span>取消管理员</span>
+                    </button>`;
+            } else if (u.status === 'approved') {
+                actions += `
+                    <button type="button" class="btn-secondary user-action user-action-feature text-xs text-accent"
+                            data-change-role="admin" data-user-id="${u.id}"
+                            aria-label="将${esc(displayName)}提升为管理员">
+                        <i data-lucide="shield-plus" aria-hidden="true"></i>
+                        <span>提升为管理员</span>
+                    </button>`;
+            }
+        }
         actions += `<button type="button" class="btn-secondary user-action text-xs" data-rename-user="${u.id}" data-rename-name="${esc(u.username)}">改名</button>`;
-        actions += `<button type="button" class="btn-secondary user-action text-xs" data-reset-pw="${u.id}" data-reset-name="${esc(u.nickname || u.username)}">改密</button>`;
+        const canResetPassword = isPrimaryAdmin || u.role !== 'admin' || Number(u.id) === currentUserId;
+        if (canResetPassword) {
+            actions += `<button type="button" class="btn-secondary user-action text-xs" data-reset-pw="${u.id}" data-reset-name="${esc(u.nickname || u.username)}">改密</button>`;
+        }
         if (u.role !== 'admin') {
             actions += `<button type="button" class="btn-secondary user-action text-xs hover:text-red-400 hover:border-red-500/30" onclick="deleteUser(${u.id})">删除</button>`;
         }
@@ -153,17 +213,168 @@ function renderUsers(users) {
                     ${esc((u.nickname || u.username || '?')[0])}
                 </div>
                 <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-2 min-w-0">
-                        <span class="text-sm text-text-primary truncate" title="${esc(u.nickname || u.username)}">${esc(u.nickname || u.username)}</span>
-                        ${u.role === 'admin' ? '<span class="text-xs px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/30 flex-shrink-0">管理员</span>' : ''}
+                    <div class="user-badges">
+                        <span class="text-sm text-text-primary user-display-name">${esc(displayName)}</span>
+                        ${roleBadge}
                         <span class="text-xs px-1.5 py-0.5 rounded border flex-shrink-0 ${sc}">${sl}</span>
+                        ${elderBadge}
                     </div>
-                    <p class="text-xs text-text-muted truncate">${esc(u.username)} · ${esc(u.created_at || '')}</p>
+                    <p class="text-xs text-text-muted user-meta">${esc(u.username)} · ${esc(u.created_at || '')}</p>
                 </div>
             </div>
             <div class="user-actions">${actions}</div>
         </div>`;
     }).join('');
+    window.lucide?.createIcons();
+}
+
+function elderPresetLabel(user) {
+    const uiScale = Number(user.elder_ui_scale) || 100;
+    const textScale = Number(user.elder_text_scale) || 100;
+    const matched = Object.values(ELDER_PRESETS).find(preset =>
+        preset.ui === uiScale && preset.text === textScale);
+    return matched?.label || '自定义';
+}
+
+async function changeUserRole(userId, role) {
+    const user = _cachedUsers.find(item => Number(item.id) === Number(userId));
+    if (!user) return;
+    const displayName = user.nickname || user.username || '该成员';
+    const promoting = role === 'admin';
+    const confirmed = await showConfirm(
+        promoting
+            ? `确定将“${displayName}”提升为管理员？提升后可进入管理页并使用管理功能。`
+            : `确定取消“${displayName}”的管理员权限？`,
+        {
+            confirmText: promoting ? '提升为管理员' : '取消管理员',
+            danger: !promoting,
+        },
+    );
+    if (!confirmed) return;
+    try {
+        await api(`/api/users/${userId}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ role }),
+        });
+        showToast(promoting ? '已提升为管理员' : '已取消管理员权限');
+        loadUsers();
+    } catch (error) {
+        showToast(error.message || '修改管理员权限失败', 'error');
+    }
+}
+
+function setElderModeToggle(enabled) {
+    _elderDraftEnabled = Boolean(enabled);
+    const toggle = document.getElementById('elder-mode-toggle');
+    const controls = document.getElementById('elder-mode-controls');
+    toggle?.setAttribute('aria-checked', String(_elderDraftEnabled));
+    if (controls) controls.disabled = !_elderDraftEnabled;
+    const statusCopy = document.getElementById('elder-mode-status-copy');
+    if (statusCopy) {
+        statusCopy.textContent = _elderDraftEnabled
+            ? '已开启，可继续选择档位和自定义比例'
+            : '开启后切换档位或自定义界面与文字大小';
+    }
+}
+
+function applyElderPreset(presetName) {
+    const preset = ELDER_PRESETS[presetName];
+    if (!preset) return;
+    document.getElementById('elder-ui-scale').value = String(preset.ui);
+    document.getElementById('elder-text-scale').value = String(preset.text);
+    updateElderModePreview();
+}
+
+function updateElderModePreview() {
+    const uiScale = Number(document.getElementById('elder-ui-scale')?.value) || 100;
+    const textScale = Number(document.getElementById('elder-text-scale')?.value) || 100;
+    const uiOutput = document.getElementById('elder-ui-output');
+    const textOutput = document.getElementById('elder-text-output');
+    if (uiOutput) uiOutput.textContent = `${uiScale}%`;
+    if (textOutput) textOutput.textContent = `${textScale}%`;
+
+    const matchedPreset = Object.entries(ELDER_PRESETS).find(([, preset]) =>
+        preset.ui === uiScale && preset.text === textScale);
+    document.querySelectorAll('[data-elder-preset]').forEach(input => {
+        input.checked = Boolean(matchedPreset && input.value === matchedPreset[0]);
+    });
+
+    const preview = document.querySelector('.elder-preview');
+    if (preview) {
+        preview.style.setProperty('--preview-ui-scale', String(uiScale / 100));
+        preview.style.setProperty('--preview-text-scale', String(textScale / 100));
+    }
+}
+
+function showElderModeModal(userId) {
+    const user = _cachedUsers.find(item => Number(item.id) === Number(userId));
+    if (!user) return;
+    _elderDraftUserId = Number(user.id);
+
+    let uiScale = Number(user.elder_ui_scale) || 100;
+    let textScale = Number(user.elder_text_scale) || 100;
+    if (!user.elder_mode && uiScale === 100 && textScale === 100) {
+        uiScale = ELDER_PRESETS.comfortable.ui;
+        textScale = ELDER_PRESETS.comfortable.text;
+    }
+
+    document.getElementById('elder-mode-user-name').textContent = user.nickname || user.username || '该成员';
+    document.getElementById('elder-ui-scale').value = String(uiScale);
+    document.getElementById('elder-text-scale').value = String(textScale);
+    setElderModeToggle(Boolean(user.elder_mode));
+    updateElderModePreview();
+
+    const modal = document.getElementById('elder-mode-modal');
+    openAppModal(modal, {
+        focusSelector: '#elder-mode-toggle',
+        onDismiss: closeElderModeModal,
+    });
+}
+
+function closeElderModeModal() {
+    const modal = document.getElementById('elder-mode-modal');
+    if (modal) closeAppModal(modal);
+    _elderDraftUserId = null;
+}
+
+function toggleElderModeDraft() {
+    setElderModeToggle(!_elderDraftEnabled);
+}
+
+async function saveElderMode() {
+    if (!_elderDraftUserId) return;
+    const saveButton = document.getElementById('elder-mode-save');
+    const uid = _elderDraftUserId;
+    const payload = {
+        elder_mode: _elderDraftEnabled,
+        elder_ui_scale: Number(document.getElementById('elder-ui-scale').value),
+        elder_text_scale: Number(document.getElementById('elder-text-scale').value),
+    };
+    if (saveButton) {
+        saveButton.disabled = true;
+        saveButton.setAttribute('aria-busy', 'true');
+    }
+    try {
+        await api(`/api/users/${uid}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+        });
+        const isCurrentUser = Number(document.getElementById('admin-page')?.dataset.currentUserId) === uid;
+        showToast(_elderDraftEnabled ? '长辈模式已开启' : '长辈模式已关闭');
+        if (isCurrentUser) {
+            window.location.reload();
+            return;
+        }
+        closeElderModeModal();
+        loadUsers();
+    } catch (error) {
+        showToast(error.message || '保存长辈模式失败', 'error');
+    } finally {
+        if (saveButton) {
+            saveButton.disabled = false;
+            saveButton.removeAttribute('aria-busy');
+        }
+    }
 }
 
 async function approveUser(id) {

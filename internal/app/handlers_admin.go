@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+const (
+	elderUIMinScale   int64 = 100
+	elderUIMaxScale   int64 = 140
+	elderTextMinScale int64 = 100
+	elderTextMaxScale int64 = 200
+)
+
 func (a *App) getBaby(w http.ResponseWriter, r *http.Request) {
 	babyID, err := a.requestScopedBabyID(r)
 	if err != nil {
@@ -245,7 +252,8 @@ func (a *App) getUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT id, username, nickname, role, status, created_at
+		SELECT id, username, nickname, role, status, is_primary_admin, elder_mode,
+		       elder_ui_scale, elder_text_scale, created_at
 		FROM users ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
 		pageSize, pageOffset(page, pageSize))
 	if err != nil {
@@ -256,12 +264,17 @@ func (a *App) getUsers(w http.ResponseWriter, r *http.Request) {
 	users := make([]userDTO, 0)
 	for rows.Next() {
 		var user userDTO
+		var isPrimaryAdmin, elderMode int64
 		if err := rows.Scan(
-			&user.ID, &user.Username, &user.Nickname, &user.Role, &user.Status, &user.CreatedAt,
+			&user.ID, &user.Username, &user.Nickname, &user.Role, &user.Status,
+			&isPrimaryAdmin, &elderMode, &user.ElderUIScale, &user.ElderTextScale,
+			&user.CreatedAt,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "加载用户失败")
 			return
 		}
+		user.IsPrimaryAdmin = isPrimaryAdmin == 1
+		user.ElderMode = elderMode == 1
 		users = append(users, user)
 	}
 	if err := rows.Err(); err != nil {
@@ -375,12 +388,15 @@ func (a *App) updateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) patchUserByID(w http.ResponseWriter, r *http.Request, id int64, input userPatchInput) {
-	if !isAdmin(apiUser(r)) {
+	actor := apiUser(r)
+	if !isAdmin(actor) {
 		writeError(w, http.StatusForbidden, "无权限")
 		return
 	}
 	target, err := a.queryOne(r.Context(), `
-		SELECT id, username, role, status, session_version FROM users WHERE id = ?`, id)
+		SELECT id, username, role, status, session_version, is_primary_admin,
+		       elder_mode, elder_ui_scale, elder_text_scale
+		FROM users WHERE id = ?`, id)
 	if isNoRows(err) {
 		writeError(w, http.StatusNotFound, "用户不存在")
 		return
@@ -389,15 +405,23 @@ func (a *App) patchUserByID(w http.ResponseWriter, r *http.Request, id int64, in
 		writeError(w, http.StatusInternalServerError, "加载用户失败")
 		return
 	}
-	if !input.Status.Set && !input.Username.Set && !input.Password.Set {
-		writeValidationError(w, "至少提交 status、username 或 password", nil)
+	if !input.Status.Set && !input.Username.Set && !input.Password.Set &&
+		!input.Role.Set && !input.ElderMode.Set &&
+		!input.ElderUIScale.Set && !input.ElderTextScale.Set {
+		writeValidationError(w, "至少提交一个用户字段", nil)
+		return
+	}
+	if input.Password.Set && stringValue(target["role"]) == "admin" &&
+		id != userID(actor) && !isPrimaryAdmin(actor) {
+		writeError(w, http.StatusForbidden, "仅主管理员可重置其他管理员密码")
 		return
 	}
 
-	updates := make([]string, 0, 4)
-	args := make([]any, 0, 5)
-	logParts := make([]string, 0, 3)
+	updates := make([]string, 0, 8)
+	args := make([]any, 0, 9)
+	logParts := make([]string, 0, 5)
 	passwordChanged := false
+	finalStatus := stringValue(target["status"])
 	if input.Status.Set {
 		if input.Status.Value == nil {
 			writeValidationError(w, "status 不能为 null", nil)
@@ -408,13 +432,46 @@ func (a *App) patchUserByID(w http.ResponseWriter, r *http.Request, id int64, in
 			writeValidationError(w, "status 只能是 pending、approved 或 rejected", nil)
 			return
 		}
-		if stringValue(target["role"]) == "admin" && status != "approved" {
-			writeError(w, http.StatusConflict, "不能停用管理员账号")
+		finalStatus = status
+	}
+	finalRole := stringValue(target["role"])
+	if input.Role.Set {
+		if !isPrimaryAdmin(actor) {
+			writeError(w, http.StatusForbidden, "仅主管理员可调整管理员权限")
 			return
 		}
+		if input.Role.Value == nil {
+			writeValidationError(w, "role 不能为 null", nil)
+			return
+		}
+		role := strings.TrimSpace(*input.Role.Value)
+		if role != "admin" && role != "user" {
+			writeValidationError(w, "role 只能是 admin 或 user", nil)
+			return
+		}
+		if intValue(target["is_primary_admin"]) == 1 {
+			writeError(w, http.StatusConflict, "不能调整主管理员权限")
+			return
+		}
+		finalRole = role
+	}
+	if finalRole == "admin" && finalStatus != "approved" {
+		writeError(w, http.StatusConflict, "管理员账号必须保持已批准状态")
+		return
+	}
+	if input.Status.Set {
 		updates = append(updates, "status = ?")
-		args = append(args, status)
-		logParts = append(logParts, "状态→"+status)
+		args = append(args, finalStatus)
+		logParts = append(logParts, "状态→"+finalStatus)
+	}
+	if input.Role.Set {
+		updates = append(updates, "role = ?", "is_primary_admin = 0")
+		args = append(args, finalRole)
+		if finalRole == "admin" {
+			logParts = append(logParts, "提升为管理员")
+		} else {
+			logParts = append(logParts, "取消管理员")
+		}
 	}
 	if input.Username.Set {
 		if input.Username.Value == nil {
@@ -445,10 +502,54 @@ func (a *App) patchUserByID(w http.ResponseWriter, r *http.Request, id int64, in
 		logParts = append(logParts, "重置密码")
 		passwordChanged = true
 	}
+	finalElderMode, finalUIScale, finalTextScale := normalizeElderMode(target)
+	if input.ElderMode.Set {
+		if input.ElderMode.Value == nil {
+			writeValidationError(w, "elder_mode 不能为 null", nil)
+			return
+		}
+		finalElderMode = bool(*input.ElderMode.Value)
+		updates = append(updates, "elder_mode = ?")
+		if finalElderMode {
+			args = append(args, 1)
+			logParts = append(logParts, "开启长辈模式")
+		} else {
+			args = append(args, 0)
+			logParts = append(logParts, "关闭长辈模式")
+		}
+	}
+	if input.ElderUIScale.Set {
+		if input.ElderUIScale.Value == nil ||
+			*input.ElderUIScale.Value < elderUIMinScale ||
+			*input.ElderUIScale.Value > elderUIMaxScale {
+			writeValidationError(w, "elder_ui_scale 需在 100-140 之间", nil)
+			return
+		}
+		finalUIScale = *input.ElderUIScale.Value
+		updates = append(updates, "elder_ui_scale = ?")
+		args = append(args, finalUIScale)
+		logParts = append(logParts, "界面"+strconv.FormatInt(finalUIScale, 10)+"%")
+	}
+	if input.ElderTextScale.Set {
+		if input.ElderTextScale.Value == nil ||
+			*input.ElderTextScale.Value < elderTextMinScale ||
+			*input.ElderTextScale.Value > elderTextMaxScale {
+			writeValidationError(w, "elder_text_scale 需在 100-200 之间", nil)
+			return
+		}
+		finalTextScale = *input.ElderTextScale.Value
+		updates = append(updates, "elder_text_scale = ?")
+		args = append(args, finalTextScale)
+		logParts = append(logParts, "文字"+strconv.FormatInt(finalTextScale, 10)+"%")
+	}
 	args = append(args, id)
-	query := "UPDATE users SET " + strings.Join(updates, ", ") + " WHERE id = ? RETURNING session_version"
-	var sessionVersion int64
-	if err := a.db.QueryRowContext(r.Context(), query, args...).Scan(&sessionVersion); err != nil {
+	query := "UPDATE users SET " + strings.Join(updates, ", ") +
+		" WHERE id = ? RETURNING session_version, role, elder_mode, elder_ui_scale, elder_text_scale"
+	var sessionVersion, elderMode, storedUIScale, storedTextScale int64
+	var updatedRole string
+	if err := a.db.QueryRowContext(r.Context(), query, args...).Scan(
+		&sessionVersion, &updatedRole, &elderMode, &storedUIScale, &storedTextScale,
+	); err != nil {
 		if isUniqueConstraintError(err) {
 			writeErrorCode(w, http.StatusConflict, "USERNAME_ALREADY_EXISTS", "用户名已存在", nil)
 			return
@@ -470,8 +571,12 @@ func (a *App) patchUserByID(w http.ResponseWriter, r *http.Request, id int64, in
 		updatedUsername = strings.TrimSpace(*input.Username.Value)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"message":  "用户已更新",
-		"username": updatedUsername,
+		"message":          "用户已更新",
+		"username":         updatedUsername,
+		"role":             updatedRole,
+		"elder_mode":       elderMode == 1,
+		"elder_ui_scale":   storedUIScale,
+		"elder_text_scale": storedTextScale,
 	})
 }
 
